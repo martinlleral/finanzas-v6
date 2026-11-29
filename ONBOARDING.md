@@ -1,9 +1,9 @@
 # Tu propia instancia de Finanzas: guía de instalación
 
-> **Borrador.** Está escrita contra el código de la rama `empaquetar-para-compartir`
-> y todavía no se recorrió de punta a punta con una cuenta de Google nueva ni en
-> un teléfono real. Los pasos marcados con ⚠️ son los que ese recorrido tiene
-> que confirmar.
+> **Probada el 27-28/11/2026** de punta a punta con una planilla nueva (en una
+> cuenta que ya tenía otras), una compu con Chrome y un Android real (Chrome 158).
+> Sin probar todavía: una cuenta de Google recién creada y el iPhone. Los pasos
+> marcados con ⚠️ son los que falta confirmar.
 
 ## Cómo funciona, en tres líneas
 
@@ -29,15 +29,15 @@ demo no se guarda.
 
 ## Parte 1 · La planilla y el puente (en la computadora)
 
-1. **Creá una planilla vacía.** Entrá a <https://sheets.new> y ponele un nombre, por ejemplo «Finanzas».
+1. **Creá una planilla vacía.** Entrá a <https://sheets.new> y ponele un nombre, por ejemplo «Finanzas». Si a la derecha se abre un panel de «Tablas», cerralo.
 2. **Abrí el editor del puente.** En el menú de la planilla: *Extensiones → Apps Script*. Se abre otra pestaña con un poco de código de ejemplo.
 3. **Pegá el código.** Borrá todo lo que haya en el editor y pegá el contenido completo de [`server/apps_script.gs`](server/apps_script.gs). Guardá con el ícono del disquete.
 4. **Corré la instalación.** Arriba, en el desplegable que está al lado de «Ejecutar», elegí `instalar` y tocá **▶ Ejecutar**.
-5. **Dale permiso.** ⚠️ Google va a mostrar una pantalla que asusta: *«Google no verificó esta aplicación»*. Es esperable: el script es tuyo y lo acabás de pegar vos. Tocá *Configuración avanzada → Ir a (nombre del proyecto) → Permitir*. El permiso es para que el script escriba en tu planilla.
+5. **Dale permiso.** Google va a mostrar una pantalla que asusta: *«Google no verificó esta aplicación»*. Es esperable: el script es tuyo y lo acabás de pegar vos. Tocá *Configuración avanzada → Ir a Proyecto sin título (no seguro) → Permitir*. «Proyecto sin título» es el nombre que Google le puso a tu script. El permiso es para que el script escriba en tu planilla.
 6. **Copiá tu token.** Abajo, en el *Registro de ejecución*, aparece «INSTALACIÓN LISTA» y una clave larga. Esa clave es tu **token**: copiala y guardala un minuto en un lugar a mano. Es la llave de tu planilla.
-7. **Publicá el puente.** Arriba a la derecha: *Implementar → Nueva implementación*. En el engranaje elegí **Aplicación web**. Completá así y tocá *Implementar*:
+7. **Publicá el puente.** Arriba a la derecha: *Implementar → Nueva implementación*. En el engranaje elegí **App web**. Completá así y tocá *Implementar*:
    - *Ejecutar como:* **Yo**
-   - *Quién tiene acceso:* **Cualquier usuario**
+   - *Usuarios con acceso:* **Cualquiera**. Viene en «Solo yo». Ojo: hay otra opción parecida, «Cualquier persona que tenga una Cuenta de Google». Con esa, la app no puede leer.
 8. **Copiá la URL.** Termina en `/exec`. Es la dirección de tu puente.
 9. **Comprobá que responde.** Pegá esa URL en el navegador y agregale al final `?action=ping`. Tenés que ver algo así:
 
@@ -47,7 +47,7 @@ demo no se guarda.
 
    Si ves una página de error de Google, la URL no es la correcta. Volvé al paso 7.
 
-> **«Cualquier usuario» no deja tu planilla abierta.** Quiere decir que la app
+> **«Cualquiera» no deja tu planilla abierta.** Quiere decir que la app
 > puede hablar con el puente sin iniciar sesión en Google. Para leer o escribir
 > hace falta además el token. La URL sola no alcanza.
 
@@ -56,7 +56,7 @@ demo no se guarda.
 1. Abrí <https://martinlleral.github.io/finanzas-v6>.
 2. Tocá **⚙️** y después **Cambiar URL**.
 3. Pegá la **URL** del paso 8 y aceptá.
-4. En la pantalla siguiente pegá el **token** del paso 6 y aceptá. La app se recarga.
+4. En la pantalla siguiente pegá el **token** del paso 6 y aceptá. Aunque el campo diga «opcional», no lo es: sin token el puente rechaza todo. Tocá OK en el aviso y la app se recarga.
 5. **Probá.** Cargá un gasto de $1. Mirá tu planilla: tiene que aparecer en la fila 2, debajo de los títulos.
 6. En **⚙️** tocá **🩺 Probar conexión**. Las tres pruebas tienen que dar ✅: lectura, escritura e idempotencia.
 
@@ -64,7 +64,9 @@ demo no se guarda.
 
 En la computadora, en **⚙️**, tocá **📱 Configurar otro dispositivo**. Aparece un código QR.
 
-**Android.** Escaneá el QR con la cámara. Se abre la app ya conectada. En el menú de Chrome elegí *Agregar a la pantalla principal*. ⚠️ Sin verificar en un teléfono real.
+**Android.** Escaneá el QR con la cámara y abrí el link. Se abre la app en Chrome, ya conectada. Para dejarla como ícono, en el menú de Chrome (⋮) elegí *Instalar y crear acceso directo* → **Crear acceso directo** → *Agregar*, y aceptá el cartel del teléfono. No elijas «Instalar»: dice que no se puede. El ícono comparte los datos con Chrome: abrirla desde el ícono o desde Chrome es lo mismo.
+
+Después, en **⚙️**, ponele un nombre al teléfono (por ejemplo, el tuyo) y tocá **🩺 Probar conexión**, con la pantalla prendida hasta que termine.
 
 **iPhone.** ⚠️ Acá hay una trampa conocida. El ícono de la pantalla de inicio guarda sus datos **aparte** de Safari. Si escaneás el QR, la configuración queda en Safari y el ícono arranca vacío. El orden que funciona hoy es:
 
@@ -95,6 +97,8 @@ Lo primero es siempre **⚙️ → 🩺 Probar conexión**. El resultado se copi
 | Lectura ❌ «respuesta ilegible» | La URL guardada no llega a tu puente | Repetir el paso 9 de la parte 1 con esa URL |
 | El primer gasto no aparece en la app | La planilla no tiene los títulos en la fila 1 | Correr `instalar` (parte 1, paso 4) |
 | Movimientos «sin subir» | No hay señal, o el token está mal | Nada se pierde: suben solos cuando se arregla |
+| «No se pudo subir» | En Android con ahorro de batería, el teléfono se bloqueó o la pantalla se apagó justo después de cargar | Abrí la app y tocá 🔄. **No lo cargues de nuevo:** puede que ya esté en la planilla, y 🔄 no lo duplica |
+| El 🩺 da ❌ en lectura y escritura | La pantalla se apagó durante la prueba | Repetila con la pantalla prendida |
 | El ícono del iPhone está vacío y Safari no | Son dos copias separadas | Configurar adentro del ícono (parte 3) |
 
 ## Cuidar la llave
@@ -107,3 +111,9 @@ Lo primero es siempre **⚙️ → 🩺 Probar conexión**. El resultado se copi
 
 - **La app** se actualiza sola: es una página. En iPhone conviene cerrarla y volver a abrirla.
 - **El puente** no se actualiza solo. Hay que pegar el archivo nuevo en el editor, guardar y publicar así: *Implementar → Administrar implementaciones → lápiz → Versión: Nueva versión → Implementar*. **No** uses «Nueva implementación»: crea otra URL y tus dispositivos seguirían hablando con el código viejo.
+
+## Si querés dejar de usarla
+
+Primero apagá el puente: en el editor, *Implementar → Administrar implementaciones →* el ícono de **Archivar**. Desde ese momento la URL deja de responder. Después, si querés, mandá la planilla a la papelera.
+
+El orden importa. Si mandás la planilla a la papelera primero, el puente **sigue respondiendo** y el editor no se puede abrir desde la papelera: hay que sacar la planilla de la papelera, archivar y volver a mandarla.
