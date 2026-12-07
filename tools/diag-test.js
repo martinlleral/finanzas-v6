@@ -13,7 +13,9 @@
  *
  * Los casos «ok sin confirmar el uid» y «describe la configuración» son de la
  * fase 1 del conector (06/12/2026): pasan contra 07731e8 y cada uno falla contra
- * el mutante que rompe lo suyo.
+ * el mutante que rompe lo suyo. Lo que el 🩺 manda al servidor (token,
+ * action, Content-Type) se mira en el caso base desde la revisión adversarial
+ * de la fase 1.
  */
 const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
 const path = require('path');
@@ -25,7 +27,7 @@ const URL_SANA = 'https://script.google.com/macros/s/' + ID + '/exec';
 //   get:  'datos' | '404' | 'unauthorized'
 //   post: 'ok' | 'ok-duplica' | '404'
 const PREPARAR = ({ gets, posts }) => {
-  window.__gets = []; window.__posts = []; window.__filas = [];
+  window.__gets = []; window.__posts = []; window.__filas = []; window.__cts = [];
   const json = (o) => ({ ok: true, status: 200, redirected: true,
     url: 'https://script.googleusercontent.com/macros/echo?user_content_key=XYZ',
     headers: { get: () => 'application/json; charset=utf-8' },
@@ -45,6 +47,7 @@ const PREPARAR = ({ gets, posts }) => {
     }
     const body = JSON.parse(opt.body);
     window.__posts.push(body);
+    window.__cts.push(opt.headers ? opt.headers['Content-Type'] : undefined);
     const k = posts[window.__posts.length - 1] || posts[posts.length - 1];
     if (k === '404') return html404();
     // Contesta ok sin escribir ni saltear el uid (un `{ok:true, written:0}`).
@@ -63,10 +66,17 @@ const CASOS = [
   {
     nombre: 'Servidor sano → las tres en ✅',
     guion: { gets: ['datos'], posts: ['ok', 'ok'] },
-    ver: (t) => [
+    ver: (t, e) => [
       [/LECTURA: ✅/.test(t), 'la lectura tiene que dar ✅'],
       [/ESCRITURA: ok/.test(t), 'la escritura tiene que dar ok'],
       [/IDEMPOTENCIA: ✅/.test(t), 'el reenvío salteado tiene que dar ✅'],
+      // Lo que sale al servidor es lo de siempre: si el 🩺 manda otra cosa
+      // que la app, prueba un camino que la app no usa.
+      [e.urlsGet.length === 1 && e.urlsGet[0] === URL_SANA + '?action=getRawData&token=test',
+       'la lectura tiene que ir con action y token (' + e.urlsGet.join(' ') + ')'],
+      [e.tokensPost.join() === 'test,test', 'los dos envíos llevan el token (' + e.tokensPost.join() + ')'],
+      [e.cts.join() === 'text/plain;charset=utf-8,text/plain;charset=utf-8',
+       'los envíos van como text/plain, sin preflight (' + e.cts.join() + ')'],
     ],
     porque: 'El caso base: si esto no da tres ✅, el diagnóstico no sirve de referencia.',
   },
@@ -153,7 +163,9 @@ const CASOS = [
       await a; if (b) await b;
     }, !!caso.dobleToque);
     const e = await page.evaluate(() => ({ texto: window.__diag.join('\n'), gets: window.__gets.length,
-                                           posts: window.__posts.length, filas: window.__filas.length }));
+                                           posts: window.__posts.length, filas: window.__filas.length,
+                                           urlsGet: window.__gets, cts: window.__cts,
+                                           tokensPost: window.__posts.map(b => String(b.token)) }));
     const fallas = caso.ver(e.texto, e).filter(([ok]) => !ok).map(([, msg]) => msg);
     console.log(`${fallas.length ? '❌' : '✅'} ${caso.nombre}`);
     console.log(`   ${caso.porque}`);

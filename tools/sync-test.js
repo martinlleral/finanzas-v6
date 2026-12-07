@@ -32,6 +32,8 @@
  * que ya existían y que ninguna suite cubría: rompiendo el conector a propósito
  * (16 mutantes), las suites de antes atraparon 6. Pasan contra 07731e8 (antes del
  * conector) y contra la rama, y cada uno falla contra el mutante que rompe lo suyo.
+ * El de «los pedidos de siempre» se sumó después de la revisión adversarial de
+ * la fase 1: ningún caso miraba el token, la URL de lectura ni el Content-Type.
  */
 const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
 const path = require('path');
@@ -42,8 +44,13 @@ const PREPARAR = (guion) => {
   window.__otras = [];            // los borrados
   window.__guion = guion;         // respuestas por índice de POST
   window.__sheet = [];            // filas "escritas" en el sheet falso
+  window.__pedidos = [];          // TODO lo que salió, tal cual: url, método, Content-Type, cuerpo
   const realFetch = window.fetch;
   window.fetch = async (url, opt) => {
+    window.__pedidos.push({ url: String(url), metodo: (opt && opt.method) || 'GET',
+                            ct: opt && opt.headers ? opt.headers['Content-Type'] : undefined,
+                            modo: opt ? opt.mode : undefined,
+                            body: opt && opt.body ? JSON.parse(opt.body) : null });
     if (!opt || opt.method !== 'POST') {
       // GET getRawData → devolver el sheet falso (o el error que diga el caso)
       const cuerpo = window.__getError ? { error: window.__getError } : window.__sheet;
@@ -267,6 +274,78 @@ const CASOS = [
     esperado: { cola: 0 },
     esperadoExtraValores: { avisoEditar: true, avisoBorrar: true },
     porque: 'Antes era silencio total: la fila seguía (o no estaba) en la planilla y la pantalla mostraba otra cosa sin explicación.',
+  },
+  {
+    nombre: 'Los pedidos al servidor son los de siempre: URL, token, action, uid y Content-Type text/plain',
+    // El servidor publicado no cambia con la app: si un pedido pierde el token
+    // o cambia de forma, contesta Unauthorized y cada alta se reintenta hasta
+    // caer en fallidos, en todos los teléfonos. Con application/json aparece el
+    // preflight que Apps Script no responde. Ninguna suite lo miraba.
+    guion: [{ kind: 'ok' }],
+    pasos: async (page) => {
+      await page.waitForTimeout(800);
+      return page.evaluate(async () => {
+        const nin = TRANSACTIONS.find(t => t && t.desc === 'Niñera');
+        // Un lote de dos (addTransactions), la lectura, editar, borrar y la config.
+        const a = { _uid: _makeTxUid(), d: '2026-07-31', t: 'Egreso', c: 'HogarYVida',
+                    s: 'Familia', a: 100, desc: 'Pan', p: '' };
+        const b = { ...a, _uid: _makeTxUid(), desc: 'Leche' };
+        OPTIMISTIC_TXS.push(a, b); saveOptimisticTxs(); TRANSACTIONS.push(a, b);
+        enqueueSync([a, b]);
+        await new Promise(r => setTimeout(r, 800));
+        await processPendingQueue();
+        await fetchSync();
+        // fetchSync rearma TRANSACTIONS desde la planilla: se busca de nuevo por uid.
+        const hoy = () => TRANSACTIONS.find(t => t && (t.u || t._uid) === nin._uid);
+        // Si no está (un alta sin uid, por ejemplo), el caso falla por sus valores, sin reventar la suite.
+        if (hoy()) await updateTxFromSheet(hoy(), { desc: 'Niñera tarde' });
+        if (hoy()) await deleteTxFromSheet(hoy());
+        await saveConfigToSheet('schema', SCHEMA);
+
+        const P = window.__pedidos;
+        const unicos = (xs) => xs.filter((v, i) => xs.indexOf(v) === i);
+        const llaves = (o) => Object.keys(o || {}).sort().join(',');
+        const posts = P.filter(p => p.metodo === 'POST');
+        const de = (accion, f) => posts.filter(p => p.body.action === accion && (!f || f(p.body)));
+        const alta = de('addTransaction', x => x.type !== CONFIG_MARKER)[0] || {};
+        const lote = de('addTransactions')[0] || {};
+        const editar = de('updateTransaction')[0] || {};
+        const borrar = de('deleteTransaction')[0] || {};
+        const config = de('addTransaction', x => x.type === CONFIG_MARKER)[0] || {};
+        return {
+          lecturas: unicos(P.filter(p => p.metodo !== 'POST').map(p => p.url)).join(' | '),
+          envios: unicos(posts.map(p => p.url + ' ' + p.ct + (p.modo ? ' ' + p.modo : ''))).join(' | '),
+          tokens: unicos(posts.map(p => String(p.body.token))).join(','),
+          acciones: unicos(posts.map(p => p.body.action)).sort().join(','),
+          alta: llaves(alta.body),
+          altaConSuUid: !!alta.body && alta.body.uid === nin._uid,
+          lote: llaves(lote.body) + ' · ' + ((lote.body && lote.body.txs) || []).map(llaves).join(' / '),
+          loteConSusUid: !!lote.body && lote.body.txs.map(t => t.uid).join() === [a._uid, b._uid].join(),
+          editar: llaves(editar.body) + ' · ' + JSON.stringify(editar.body && editar.body.changes),
+          borrar: llaves(borrar.body),
+          editarYBorrarPorUid: !!editar.body && !!borrar.body && editar.body.uid === nin._uid
+                               && borrar.body.uid === nin._uid && !!editar.body.signature && !!borrar.body.signature,
+          config: llaves(config.body) + ' · ' + (config.body ? config.body.category : ''),
+        };
+      });
+    },
+    esperado: { cola: 0 },
+    esperadoExtraValores: {
+      lecturas: 'https://fake.example/exec?action=getRawData&token=test',
+      envios: 'https://fake.example/exec text/plain;charset=utf-8',
+      tokens: 'test',
+      acciones: 'addTransaction,addTransactions,deleteTransaction,updateTransaction',
+      alta: 'action,amount,category,date,description,origen,paymentMethod,subcategory,token,type,uid',
+      altaConSuUid: true,
+      lote: 'action,token,txs · amount,category,date,description,origen,paymentMethod,subcategory,type,uid'
+            + ' / amount,category,date,description,origen,paymentMethod,subcategory,type,uid',
+      loteConSusUid: true,
+      editar: 'action,changes,signature,token,uid · {"desc":"Niñera tarde"}',
+      borrar: 'action,signature,token,uid',
+      editarYBorrarPorUid: true,
+      config: 'action,amount,category,date,description,subcategory,token,type,uid · schema',
+    },
+    porque: 'El servidor publicado no cambia con la app: un pedido sin token o con otra forma deja la cola reintentando en todos los teléfonos.',
   },
   {
     nombre: 'D11-A · Agotó los reintentos con el teléfono bloqueado → al volver a la app se sube solo, sin duplicar',
