@@ -1296,7 +1296,18 @@
             }
             return n;
         })();
-        const IS_DEMO = !API_URL;
+
+        /* El conector: la ÚNICA puerta hacia donde viven los datos.
+         *
+         * Toda la conversación con el destino (leer, agregar, editar, borrar,
+         * guardar la config, el 🩺) pasa por este objeto. Hoy hay uno solo, el
+         * de Apps Script. «Entrar con Google» (B) es escribir otro con la misma
+         * forma, y Supabase (C), un tercero: la cola, el buffer optimista, el
+         * dead-letter y la UI no se enteran. Spec: docs/spec-entrar-con-google.md §3.
+         *
+         * Sin destino configurado no hay conector: es la demo. */
+        const conector = API_URL ? crearConectorAppsScript(API_URL, API_TOKEN) : null;
+        const IS_DEMO = !conector;
 
         // Anonimización del modo demo: el negocio aparece como "Emprendimiento"
         // (con su ícono y abreviatura genéricos). En modo real (la instancia familiar)
@@ -1415,7 +1426,7 @@
          *
          * En modo demo, SIEMPRE el esquema anónimo (ignora todo caché, para que
          * un visitante viejo no vea datos personales residuales). */
-        const CONFIG_KEY = 'FINANZAS_CFG::' + API_URL;
+        const CONFIG_KEY = 'FINANZAS_CFG::' + (conector ? conector.clavePlanilla() : '');
         function _leerConfigLocal() {
             if (IS_DEMO) return null;
             try {
@@ -2156,7 +2167,7 @@
             successEffects();
 
             // Sync en background (no bloquea UI)
-            if (API_URL) {
+            if (conector) {
                 enqueueSync(txsToCommit);
             }
         }
@@ -2252,11 +2263,11 @@
            Si alguna vez baja de 30s, revisar LOCK_MS primero. */
         const POST_TIMEOUT_MS = 45000;
 
-        async function apiPost(payload) {
+        async function apiPost(url, payload) {
             const ac = new AbortController();
             const timer = setTimeout(() => ac.abort(), POST_TIMEOUT_MS);
             try {
-                const res = await fetch(API_URL, {
+                const res = await fetch(url, {
                     method: 'POST',
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                     body: JSON.stringify(payload),
@@ -2281,6 +2292,165 @@
             } finally {
                 clearTimeout(timer);
             }
+        }
+
+        /* --- EL CONECTOR (spec §3) ---
+         *
+         * El contrato, que cumple cualquier destino:
+         *
+         *   tipo              'appsscript' (después, 'sheets' y 'supabase')
+         *   clavePlanilla()   identidad estable de la planilla: la clave del
+         *                     caché de config (FINANZAS_CFG::<clave>)
+         *   estado()          { listo, necesitaGesto, cuenta, venceA, planilla }
+         *   conectar({gesto}) pide o renueva el permiso; con gesto:false no
+         *                     abre ventanas
+         *   leer()            → { status, movimientos, configs, leidoA }, o
+         *                     { status: 'transient', error, aviso? } si no pudo.
+         *                     NUNCA tira: una excepción de red vuelve como
+         *                     transient. `aviso` es el texto para la persona
+         *                     cuando el destino dijo por qué no (el token).
+         *   agregar(txs)      → { status, confirmados: [uid], error, crudo }
+         *   editar(ref, cambios), borrar(ref)
+         *                     ref = { uid, firma } → { status, encontradas, error }.
+         *                     `encontradas` es 0 o 1, o undefined si el destino
+         *                     no lo dijo.
+         *   guardarConfig(tipo, valor)   'schema' | 'aliases' → { status, error }
+         *   describir()       líneas del 🩺 sobre la configuración (sin red)
+         *   diagnostico(P)    las pruebas del 🩺, contra el destino real
+         *
+         * Reglas que no se tocan (son las de antes del conector):
+         * - `status` es 'ok', 'fatal' o 'transient'. 'fatal' es SOLO un dato que
+         *   el destino rechazó por inválido. Permisos, red, cuota o «no encuentro
+         *   la planilla» son 'transient': un rechazo por configuración tratado
+         *   como fatal tiró a la basura movimientos válidos (lo del token).
+         * - `agregar` confirma POR UID. Un 'ok' que no trae el uid propio no saca
+         *   nada de la cola: eso lo decide quien llama, no el conector.
+         * - `leer` separa las filas __CONFIG__ de los movimientos, en el orden de
+         *   la planilla. Qué config gana lo decide la app (extractConfig).
+         * - La cola, los reintentos, el buffer optimista y el dead-letter son de
+         *   la app. El conector no guarda estado entre llamadas. */
+        function crearConectorAppsScript(url, token) {
+            const conToken = token ? `&token=${encodeURIComponent(token)}` : '';
+
+            /* ¿El servidor se hizo cargo de estas tx? Devuelve los uid confirmados.
+             *
+             * `ok` dice «la operación terminó», no «guardé lo tuyo»: un
+             * `{ok:true, written:0}` sacaba el movimiento de la cola sin que
+             * existiera en ningún lado. Por eso se cuentan solo los uid que el
+             * servidor dice que escribió o que salteó por repetidos.
+             *
+             * Retrocompat: un servidor viejo no manda writtenUids. En ese caso se
+             * confía en `ok` (se dan por confirmados todos), que es lo que había
+             * — no se puede hacer mejor, y bloquear la cola contra un servidor
+             * viejo sería peor. */
+            function confirmadosDe(txs, data) {
+                if (!data) return [];
+                if (!Array.isArray(data.writtenUids)) {
+                    return txs.map(t => t && t._uid).filter(Boolean);   // servidor viejo
+                }
+                return [...(data.writtenUids || []), ...(data.skipped || [])];
+            }
+
+            return {
+                tipo: 'appsscript',
+
+                clavePlanilla() { return url; },
+
+                // Apps Script no tiene sesión que vencer: el token no caduca.
+                estado() {
+                    return { listo: true, necesitaGesto: false, cuenta: null, venceA: null, planilla: null };
+                },
+                async conectar() { return { status: 'ok' }; },
+
+                async leer() {
+                    let raw;
+                    try {
+                        const res = await fetch(`${url}?action=getRawData${conToken}`);
+                        raw = await res.json();
+                    } catch (e) {
+                        return { status: 'transient', error: String(e) };
+                    }
+                    // El servidor contesta 200 con {error} en vez de un array.
+                    // Sin este chequeo, `raw.forEach` explotaba y el usuario
+                    // veía "Error al sincronizar" sin pista de qué hacer — justo
+                    // en el modo de falla más probable, que es el token mal
+                    // configurado.
+                    if (!Array.isArray(raw)) {
+                        const error = (raw && raw.error) || 'respuesta inesperada';
+                        const aviso = /unauthorized/i.test(error)
+                            ? '🔑 El token de acceso no coincide. Revisalo en ⚙️.'
+                            : /SECRET_TOKEN/i.test(error)
+                            ? '🔑 Falta configurar el token en el servidor.'
+                            : '⚠️ El servidor respondió: ' + error;
+                        return { status: 'transient', error, aviso };
+                    }
+                    const movimientos = [];
+                    const configs = [];
+                    raw.forEach(r => {
+                        if (r && r.t === CONFIG_MARKER) configs.push(r);
+                        else if (r && r.d && r.t) movimientos.push(r);
+                    });
+                    return { status: 'ok', movimientos, configs, leidoA: Date.now() };
+                },
+
+                async agregar(txs) {
+                    const payload = txs.length >= 2
+                        ? { action: 'addTransactions', token, txs: txs.map(_toWire) }
+                        : Object.assign({ action: 'addTransaction', token }, _toWire(txs[0]));
+                    const r = await apiPost(url, payload);
+                    return { status: r.status, error: r.error,
+                             confirmados: r.status === 'ok' ? confirmadosDe(txs, r.data) : [],
+                             crudo: r.data };
+                },
+
+                async borrar(ref) {
+                    const r = await apiPost(url, {
+                        action: 'deleteTransaction',
+                        token,
+                        signature: ref.firma,
+                        uid: ref.uid || ''   // exacto; la firma queda de fallback legacy
+                    });
+                    return { status: r.status, error: r.error, encontradas: r.data ? r.data.deleted : undefined };
+                },
+
+                async editar(ref, cambios) {
+                    const r = await apiPost(url, {
+                        action: 'updateTransaction',
+                        token,
+                        signature: ref.firma,
+                        changes: cambios,
+                        uid: ref.uid || ''
+                    });
+                    return { status: r.status, error: r.error, encontradas: r.data ? r.data.updated : undefined };
+                },
+
+                async guardarConfig(kind, data) {
+                    return apiPost(url, {
+                        action: 'addTransaction',
+                        token,
+                        uid: 'cfg_' + kind + '_' + Date.now().toString(36),
+                        // Instante en UTC a propósito, no fechaLocal(): ordena las
+                        // filas de config. Mientras algún teléfono siga con una
+                        // versión que manda UTC, mezclar las dos haría que una
+                        // config nueva guardada entre las 21 y las 24 quede antes
+                        // que una vieja.
+                        date: new Date().toISOString(),
+                        type: CONFIG_MARKER,
+                        category: kind, // 'schema' o 'aliases'
+                        subcategory: '',
+                        amount: 0,
+                        description: jsonToB64(data)
+                    });
+                },
+
+                describir() {
+                    return _lineasConfigAppsScript(url, token);
+                },
+
+                diagnostico(P) {
+                    return _diagnosticoAppsScript(P, url, token, confirmadosDe);
+                }
+            };
         }
 
         function updatePendingIndicator() {
@@ -2319,7 +2489,7 @@
         }
 
         async function processPendingQueue() {
-            if (!API_URL) return;
+            if (!conector) return;
             // Web Locks serializa entre PESTAÑAS del mismo dispositivo. Entre
             // dispositivos distintos no hay lock que valga: ahí la garantía es
             // el uid del lado del servidor. Esto es higiene, no correctitud.
@@ -2349,21 +2519,12 @@
             };
         }
 
-        /* ¿El servidor se hizo cargo de ESTE intent?
-         *
-         * Antes alcanzaba con que la respuesta trajera `ok`. Pero `ok` dice
-         * "la operación terminó", no "guardé lo tuyo": un `{ok:true,
-         * written:0}` sacaba el movimiento de la cola sin que existiera en
-         * ningún lado. Ahora se exige que cada uid figure escrito o salteado.
-         *
-         * Retrocompat: un servidor viejo no manda writtenUids. En ese caso se
-         * confía en `ok`, que es lo que había — no se puede hacer mejor, y
-         * bloquear la cola contra un servidor viejo sería peor.
-         */
-        function _servidorConfirmo(item, data) {
-            if (!data) return false;
-            if (!Array.isArray(data.writtenUids)) return true;   // servidor viejo
-            const ok = new Set([...(data.writtenUids || []), ...(data.skipped || [])]);
+        /* ¿El destino se hizo cargo de ESTE intent? Sí, si confirmó cada uid
+         * (el conector dice cuáles; ver confirmadosDe en el de Apps Script).
+         * Una tx sin uid no se puede confirmar por uid: cuenta como confirmada,
+         * que es lo que había. */
+        function _intentConfirmado(item, confirmados) {
+            const ok = new Set(confirmados || []);
             return item.txs.every(t => !t._uid || ok.has(t._uid));
         }
 
@@ -2477,11 +2638,7 @@
 
                 let r;
                 try {
-                    const payload = item.txs.length >= 2
-                        ? { action: 'addTransactions', token: API_TOKEN, txs: item.txs.map(_toWire) }
-                        : Object.assign({ action: 'addTransaction', token: API_TOKEN },
-                                        _toWire(item.txs[0]));
-                    r = await apiPost(payload);
+                    r = await conector.agregar(item.txs);
                 } catch (e) {
                     // El try tenía finally pero no catch: cualquier excepción
                     // acá salía disparada del drenado, dejaba la cola a medias
@@ -2498,7 +2655,7 @@
                 q = _loadQueue();
                 const mine = q.length > 0 && q[0].id === item.id;
 
-                if (r.status === 'ok' && _servidorConfirmo(item, r.data)) {
+                if (r.status === 'ok' && _intentConfirmado(item, r.confirmados)) {
                     if (mine) { q.shift(); _saveQueue(q); }
                     _clearOptimistic(item.txs);
                 } else if (r.status === 'ok') {
@@ -2508,7 +2665,7 @@
                     // reintentar de más (el uid impide que se duplique).
                     item.attempts = (item.attempts || 0) + 1;
                     if (mine) { q[0] = item; _saveQueue(q); }
-                    console.warn('El servidor no confirmó el uid; se mantiene en la cola', r.data);
+                    console.warn('El servidor no confirmó el uid; se mantiene en la cola', r.crudo);
                     scheduleRetry(Math.min(60000, 1000 * Math.pow(2, item.attempts)));
                     break;
                 } else if (r.status === 'fatal') {
@@ -2556,7 +2713,7 @@
          * respuesta), el servidor lo saltea. Lo llama también la carga de la
          * página. tools/sync-test.js, casos D11. */
         function _reanudarSync() {
-            if (!API_URL) return;
+            if (!conector) return;
             if (reintentarFallidas(true) === 0 && _loadQueue().length > 0) processPendingQueue();
         }
         document.addEventListener('visibilitychange', () => {
@@ -2585,26 +2742,21 @@
         // borrador que se está editando en ⚙️. Lo usa «Restaurar defaults».
         let _negocioConfirmado = _esquemaConfirmado && negocioActivo();
 
-        // Extrae filas de config del raw, aplica la más reciente y devuelve las transacciones limpias
-        function extractConfig(raw) {
-            // Primero separamos tx reales de filas __CONFIG__ y juntamos todas las
-            // de config en un array para poder ordenar por fecha desc y quedarnos
-            // con la más reciente de cada tipo (schema/aliases).
+        // Aplica la config más reciente y devuelve las transacciones limpias.
+        // Recibe lo que leyó el conector, ya separado: los movimientos y las
+        // filas __CONFIG__, cada grupo en el orden de la planilla.
+        function extractConfig(movimientos, configs) {
             const txs = [];
-            const configRows = [];
-            raw.forEach(r => {
-                if (r && r.t === CONFIG_MARKER) {
-                    configRows.push(r);
-                } else if (r && r.d && r.t) {
-                    // Normalizar strings a NFC para evitar mismatches por encoding
-                    // unicode (tildes compuestas vs descompuestas).
-                    r.t = nfc(r.t);
-                    r.c = nfc(r.c);
-                    r.s = nfc(r.s);
-                    r.desc = nfc(r.desc);
-                    r.p = nfc(r.p);
-                    txs.push(r);
-                }
+            const configRows = configs.slice();
+            movimientos.forEach(r => {
+                // Normalizar strings a NFC para evitar mismatches por encoding
+                // unicode (tildes compuestas vs descompuestas).
+                r.t = nfc(r.t);
+                r.c = nfc(r.c);
+                r.s = nfc(r.s);
+                r.desc = nfc(r.desc);
+                r.p = nfc(r.p);
+                txs.push(r);
             });
 
             // Orden ASCENDENTE y "gana el último".
@@ -2708,7 +2860,7 @@
 
         // Guarda una config (schema o aliases) como fila especial en el sheet
         async function saveConfigToSheet(kind, data) {
-            if (!API_URL) {
+            if (!conector) {
                 // Modo demo (portafolio público): NO se persiste. Si se guardara
                 // en la misma clave que usa el modo real, el día que alguien
                 // configure la API en ese mismo navegador arrancaría con las
@@ -2716,21 +2868,7 @@
                 // al sheet de la familia.
                 return;
             }
-            const r = await apiPost({
-                action: 'addTransaction',
-                token: API_TOKEN,
-                uid: 'cfg_' + kind + '_' + Date.now().toString(36),
-                // Instante en UTC a propósito, no fechaLocal(): ordena las
-                // filas de config. Mientras algún teléfono siga con una versión
-                // que manda UTC, mezclar las dos haría que una config nueva
-                // guardada entre las 21 y las 24 quede antes que una vieja.
-                date: new Date().toISOString(),
-                type: CONFIG_MARKER,
-                category: kind, // 'schema' o 'aliases'
-                subcategory: '',
-                amount: 0,
-                description: jsonToB64(data)
-            });
+            const r = await conector.guardarConfig(kind, data);
             _guardarConfigLocal();
             if (r.status !== 'ok') {
                 _toastSync('⚠️ La config quedó guardada en este dispositivo pero no se subió');
@@ -2739,32 +2877,24 @@
         }
 
         async function fetchSync() {
-            if (!API_URL) return false;
+            if (!conector) return false;
             try {
-                const tokenQs = API_TOKEN ? `&token=${encodeURIComponent(API_TOKEN)}` : '';
-                const res = await fetch(`${API_URL}?action=getRawData${tokenQs}`);
-                const raw = await res.json();
-
-                // El servidor contesta 200 con {error} en vez de un array.
-                // Sin este chequeo, `raw.forEach` explotaba adentro del catch
-                // genérico y el usuario veía "Error al sincronizar" sin pista
-                // de qué hacer — justo en el modo de falla más probable, que es
-                // el token mal configurado.
-                if (!Array.isArray(raw)) {
-                    const err = (raw && raw.error) || 'respuesta inesperada';
-                    if (/unauthorized/i.test(err)) {
-                        _toastSync('🔑 El token de acceso no coincide. Revisalo en ⚙️.');
-                    } else if (/SECRET_TOKEN/i.test(err)) {
-                        _toastSync('🔑 Falta configurar el token en el servidor.');
+                const lectura = await conector.leer();
+                if (lectura.status !== 'ok') {
+                    // Con `aviso`, el destino dijo por qué no (el token): se le
+                    // dice a la persona. Sin él, fue la red o una respuesta
+                    // ilegible: queda en la consola, como antes del conector.
+                    if (lectura.aviso) {
+                        _toastSync(lectura.aviso);
+                        console.warn('fetchSync:', lectura.error);
                     } else {
-                        _toastSync('⚠️ El servidor respondió: ' + err);
+                        console.error('fetchSync error:', lectura.error);
                     }
-                    console.warn('fetchSync:', err);
                     return false;
                 }
 
-                // Extraer configuración y separar transacciones reales
-                const cleanTxs = extractConfig(raw);
+                // Aplicar la configuración y quedarse con las transacciones reales
+                const cleanTxs = extractConfig(lectura.movimientos, lectura.configs);
 
                 // ¿Qué transacciones ya aterrizaron en el sheet?
                 const sigOf = (t) => `${t.d}|${t.t}|${t.c}|${t.s}|${t.a}|${t.desc}`;
@@ -2883,14 +3013,10 @@
             if (!IS_DEMO) localStorage.setItem('FINANZAS_CACHE', JSON.stringify(TRANSACTIONS));
             _rerenderActiveView();
 
-            if (API_URL) {
-                const r = await apiPost({
-                    action: 'deleteTransaction',
-                    token: API_TOKEN,
-                    signature: signature,
-                    uid: tx.u || tx._uid || ''   // exacto; la firma queda de fallback legacy
-                });
-                if (r.status === 'ok' && r.data && r.data.deleted === 0) {
+            if (conector) {
+                // Por uid es exacto; la firma queda de fallback para filas viejas.
+                const r = await conector.borrar({ uid: tx.u || tx._uid || '', firma: signature });
+                if (r.status === 'ok' && r.encontradas === 0) {
                     // Antes esto era silencio total: la fila seguía en el sheet y
                     // volvía a aparecer en el próximo fetchSync sin explicación.
                     _toast('⚠️ No se encontró esa fila en el sheet', true);
@@ -2923,15 +3049,9 @@
             if (!IS_DEMO) localStorage.setItem('FINANZAS_CACHE', JSON.stringify(TRANSACTIONS));
             _rerenderActiveView();
 
-            if (API_URL) {
-                const r = await apiPost({
-                    action: 'updateTransaction',
-                    token: API_TOKEN,
-                    signature: signature,
-                    changes: changes,
-                    uid: uid
-                });
-                if (r.status === 'ok' && r.data && r.data.updated === 0) {
+            if (conector) {
+                const r = await conector.editar({ uid: uid, firma: signature }, changes);
+                if (r.status === 'ok' && r.encontradas === 0) {
                     _toast('⚠️ No se encontró esa fila en el sheet', true);
                 } else if (r.status !== 'ok') {
                     _toast('⚠️ No se pudo editar en el sheet: ' + (r.error || ''), true);
@@ -4403,7 +4523,7 @@
         }
 
         async function saveConfig() {
-            if (API_URL && !_esquemaConfirmado) {
+            if (conector && !_esquemaConfirmado) {
                 // No se reintenta la lectura acá: traería el esquema de la
                 // planilla y reemplazaría lo editado. Lo que se pierde así son
                 // ediciones sobre el genérico, que es justo lo que no debe subir.
@@ -4436,7 +4556,7 @@
                         'Guardado solo local');
                     return;
                 }
-                if (API_URL) _avisoConfigDado = false;   // la config del sheet ya está sana
+                if (conector) _avisoConfigDado = false;   // la config del sheet ya está sana
                 const t = document.getElementById('toast');
                 t.innerText = 'Configuración guardada';
                 t.style.display = 'block';
@@ -4931,7 +5051,7 @@
             // Nombrar la causa es la diferencia entre 10 segundos y 12 días.
             const tokenMal = p.some(t => /unauthorized/i.test(t._error || ''))
                 || !API_TOKEN || localStorage.getItem('FINANZAS_TOKEN_REPARADO');
-            if (!API_URL) {
+            if (!conector) {
                 est.innerHTML = '⚠️ <b>Sin servidor configurado.</b> Lo que cargues queda solo en este dispositivo.';
                 est.style.color = 'var(--secondary)';
             } else if (tokenMal) {
@@ -5017,9 +5137,9 @@
          * también vuelve ilegible, lo roto es el camino de lectura entero (la
          * URL o la publicación); si vuelve JSON, el servidor contesta y lo que
          * falla es traer los datos. */
-        async function _lecturaDeControl(P) {
+        async function _lecturaDeControl(P, url) {
             try {
-                const res = await fetch(API_URL + '?action=ping');
+                const res = await fetch(url + '?action=ping');
                 const txt = await res.text();
                 let d = null; try { d = JSON.parse(txt); } catch (e) {}
                 if (d && typeof d === 'object') {
@@ -5032,6 +5152,96 @@
                 }
             } catch (e) {
                 P('  control (sin token, sin datos): ❌ ' + String(e));
+            }
+        }
+
+        /* Las líneas del 🩺 sobre cómo está configurado Apps Script (sin red). */
+        function _lineasConfigAppsScript(url, token) {
+            const L = [];
+            L.push('servidor configurado: ' + (url ? 'sí' : 'NO'));
+            if (url) L.push('  forma de la URL: ' + _formaDeUrl(url));
+            L.push('token configurado: ' + (token ? 'sí (' + token.length + ' chars)' : 'NO'));
+            const rep = localStorage.getItem('FINANZAS_TOKEN_REPARADO');
+            if (rep) L.push('  ⚠️ acá había un token con forma de URL; se descartó el '
+                            + rep.slice(0, 16).replace('T', ' '));
+            return L;
+        }
+
+        /* Las tres pruebas del 🩺 contra el script publicado: leer, escribir
+         * una fila de prueba y reenviarla. Las llama el conector de Apps Script
+         * (conector.diagnostico). */
+        async function _diagnosticoAppsScript(P, url, token, confirmadosDe) {
+            // 1. LECTURA — ¿llega al servidor y el token sirve?
+            const t0 = Date.now();
+            try {
+                const qs = token ? '&token=' + encodeURIComponent(token) : '';
+                const res = await fetch(url + '?action=getRawData' + qs);
+                const txt = await res.text();
+                let d = null; try { d = JSON.parse(txt); } catch (e) {}
+                if (Array.isArray(d)) {
+                    P('LECTURA: ✅ ok · ' + d.length + ' filas · ' + (Date.now() - t0) + 'ms');
+                    P('backend: ' + ('u' in (d[d.length - 1] || {}) ? 'escribe uid' : '⚠️ SIN uid — backend viejo'));
+                } else if (d && d.error) {
+                    P('LECTURA: ❌ ' + d.error + ' · ' + (Date.now() - t0) + 'ms');
+                } else {
+                    P('LECTURA: ❌ respuesta ilegible (' + res.status + ') · ' + (Date.now() - t0) + 'ms');
+                    _describirIlegible(P, res, txt);
+                    await _lecturaDeControl(P, url);
+                }
+            } catch (e) {
+                P('LECTURA: ❌ ' + String(e) + ' · ' + (Date.now() - t0) + 'ms');
+            }
+
+            // 2. ESCRITURA — se escribe una fila de tipo __CONFIG__, no un
+            //    movimiento: recorre exactamente el mismo camino (lock, índice
+            //    de uid, appendRow) pero la app la ignora al leer y el análisis
+            //    financiero no la cuenta. Un diagnóstico no debería ensuciar el
+            //    dato que viene a diagnosticar.
+            const uid = 'diag_' + Date.now().toString(36);
+            const sonda = {
+                action: 'addTransaction', token: token, uid: uid, origen: DEVICE_NAME,
+                date: fechaLocal(), type: CONFIG_MARKER,
+                category: 'diagnostico', subcategory: '', amount: 0,
+                description: 'prueba de conexión · ' + DEVICE_NAME + ' · ' + APP_VERSION,
+                paymentMethod: ''
+            };
+            const t1 = Date.now();
+            const r1 = await apiPost(url, sonda);
+            P('ESCRITURA: ' + r1.status + ' · ' + (Date.now() - t1) + 'ms'
+              + (r1.error ? ' · ' + r1.error : ''));
+            if (r1.data) {
+                if (r1.data.backend) P('  backend: ' + r1.data.backend);
+                P('  respuesta: written=' + r1.data.written
+                  + ' writtenUids=' + JSON.stringify(r1.data.writtenUids || null)
+                  + ' skipped=' + JSON.stringify(r1.data.skipped || []));
+                P('  ¿confirma el uid?: ' + (confirmadosDe([{ _uid: uid }], r1.data).includes(uid)
+                    ? '✅ sí' : '❌ NO — por esto se traba la cola'));
+                if (!Array.isArray(r1.data.writtenUids)) {
+                    P('  ⚠️ el backend NO devuelve writtenUids: está desactualizado');
+                }
+            }
+
+            // 3. IDEMPOTENCIA — el mismo uid otra vez no debe escribir de nuevo
+            //    Son TRES resultados, no dos. Si el segundo envío falla, no se
+            //    sabe nada sobre duplicados: informarlo como "puede duplicar"
+            //    acusa al servidor de algo que no hizo, y se termina buscando
+            //    una falla de idempotencia en una planilla que tiene una sola
+            //    fila. Pasó.
+            if (r1.status === 'ok') {
+                const r2 = await apiPost(url, sonda);
+                const d2 = r2.data || {};
+                const sk = Array.isArray(d2.skipped) ? d2.skipped : [];
+                const wr = Array.isArray(d2.writtenUids) ? d2.writtenUids : [];
+                if (r2.status !== 'ok') {
+                    P('IDEMPOTENCIA: ⚠️ sin comprobar — el segundo envío falló ('
+                      + (r2.error || r2.status) + '). Eso NO es un duplicado: repetir el 🩺.');
+                } else if (sk.indexOf(uid) !== -1) {
+                    P('IDEMPOTENCIA: ✅ el reenvío se saltea');
+                } else if (wr.indexOf(uid) !== -1 || Number(d2.written) > 0) {
+                    P('IDEMPOTENCIA: ❌ el servidor ESCRIBIÓ de nuevo — duplica');
+                } else {
+                    P('IDEMPOTENCIA: ❌ el servidor no dice si salteó — backend desactualizado');
+                }
             }
         }
 
@@ -5061,12 +5271,9 @@
             P('almacenamiento: #' + STORAGE_ID + ' · desde '
               + (localStorage.getItem('FINANZAS_STORAGE_DESDE') || '?').slice(0, 10));
             P('link de arranque: api=' + (BOOT_LINK.api ? 'sí' : 'no') + ' · token=' + BOOT_LINK.token);
-            P('servidor configurado: ' + (API_URL ? 'sí' : 'NO'));
-            if (API_URL) P('  forma de la URL: ' + _formaDeUrl(API_URL));
-            P('token configurado: ' + (API_TOKEN ? 'sí (' + API_TOKEN.length + ' chars)' : 'NO'));
-            const rep = localStorage.getItem('FINANZAS_TOKEN_REPARADO');
-            if (rep) P('  ⚠️ acá había un token con forma de URL; se descartó el '
-                       + rep.slice(0, 16).replace('T', ' '));
+            // Sin conector (la demo) se describe igual que antes: «servidor
+            // configurado: NO» y el estado del token.
+            (conector ? conector.describir() : _lineasConfigAppsScript('', API_TOKEN)).forEach(P);
 
             const p = pendientesLocales();
             P('pendientes: ' + p.length + ' (' + p.filter(t => t._estado === 'en cola').length
@@ -5083,81 +5290,8 @@
             const errs = [...new Set(p.map(t => t._error).filter(Boolean))];
             errs.forEach(e => P('  error: ' + e));
 
-            if (!API_URL) { _copiarDiagnostico(L); return; }
-
-            // 1. LECTURA — ¿llega al servidor y el token sirve?
-            const t0 = Date.now();
-            try {
-                const qs = API_TOKEN ? '&token=' + encodeURIComponent(API_TOKEN) : '';
-                const res = await fetch(API_URL + '?action=getRawData' + qs);
-                const txt = await res.text();
-                let d = null; try { d = JSON.parse(txt); } catch (e) {}
-                if (Array.isArray(d)) {
-                    P('LECTURA: ✅ ok · ' + d.length + ' filas · ' + (Date.now() - t0) + 'ms');
-                    P('backend: ' + ('u' in (d[d.length - 1] || {}) ? 'escribe uid' : '⚠️ SIN uid — backend viejo'));
-                } else if (d && d.error) {
-                    P('LECTURA: ❌ ' + d.error + ' · ' + (Date.now() - t0) + 'ms');
-                } else {
-                    P('LECTURA: ❌ respuesta ilegible (' + res.status + ') · ' + (Date.now() - t0) + 'ms');
-                    _describirIlegible(P, res, txt);
-                    await _lecturaDeControl(P);
-                }
-            } catch (e) {
-                P('LECTURA: ❌ ' + String(e) + ' · ' + (Date.now() - t0) + 'ms');
-            }
-
-            // 2. ESCRITURA — se escribe una fila de tipo __CONFIG__, no un
-            //    movimiento: recorre exactamente el mismo camino (lock, índice
-            //    de uid, appendRow) pero la app la ignora al leer y el análisis
-            //    financiero no la cuenta. Un diagnóstico no debería ensuciar el
-            //    dato que viene a diagnosticar.
-            const uid = 'diag_' + Date.now().toString(36);
-            const sonda = {
-                action: 'addTransaction', token: API_TOKEN, uid: uid, origen: DEVICE_NAME,
-                date: fechaLocal(), type: CONFIG_MARKER,
-                category: 'diagnostico', subcategory: '', amount: 0,
-                description: 'prueba de conexión · ' + DEVICE_NAME + ' · ' + APP_VERSION,
-                paymentMethod: ''
-            };
-            const t1 = Date.now();
-            const r1 = await apiPost(sonda);
-            P('ESCRITURA: ' + r1.status + ' · ' + (Date.now() - t1) + 'ms'
-              + (r1.error ? ' · ' + r1.error : ''));
-            if (r1.data) {
-                if (r1.data.backend) P('  backend: ' + r1.data.backend);
-                P('  respuesta: written=' + r1.data.written
-                  + ' writtenUids=' + JSON.stringify(r1.data.writtenUids || null)
-                  + ' skipped=' + JSON.stringify(r1.data.skipped || []));
-                P('  ¿confirma el uid?: ' + (_servidorConfirmo({ txs: [{ _uid: uid }] }, r1.data)
-                    ? '✅ sí' : '❌ NO — por esto se traba la cola'));
-                if (!Array.isArray(r1.data.writtenUids)) {
-                    P('  ⚠️ el backend NO devuelve writtenUids: está desactualizado');
-                }
-            }
-
-            // 3. IDEMPOTENCIA — el mismo uid otra vez no debe escribir de nuevo
-            //    Son TRES resultados, no dos. Si el segundo envío falla, no se
-            //    sabe nada sobre duplicados: informarlo como "puede duplicar"
-            //    acusa al servidor de algo que no hizo, y se termina buscando
-            //    una falla de idempotencia en una planilla que tiene una sola
-            //    fila. Pasó.
-            if (r1.status === 'ok') {
-                const r2 = await apiPost(sonda);
-                const d2 = r2.data || {};
-                const sk = Array.isArray(d2.skipped) ? d2.skipped : [];
-                const wr = Array.isArray(d2.writtenUids) ? d2.writtenUids : [];
-                if (r2.status !== 'ok') {
-                    P('IDEMPOTENCIA: ⚠️ sin comprobar — el segundo envío falló ('
-                      + (r2.error || r2.status) + '). Eso NO es un duplicado: repetir el 🩺.');
-                } else if (sk.indexOf(uid) !== -1) {
-                    P('IDEMPOTENCIA: ✅ el reenvío se saltea');
-                } else if (wr.indexOf(uid) !== -1 || Number(d2.written) > 0) {
-                    P('IDEMPOTENCIA: ❌ el servidor ESCRIBIÓ de nuevo — duplica');
-                } else {
-                    P('IDEMPOTENCIA: ❌ el servidor no dice si salteó — backend desactualizado');
-                }
-            }
-
+            if (!conector) { _copiarDiagnostico(L); return; }
+            await conector.diagnostico(P);
             _copiarDiagnostico(L);
         }
 
@@ -5173,7 +5307,7 @@
         }
 
         async function reintentarPendientes() {
-            if (!API_URL) { _toast('Falta configurar el servidor en ⚙️', true); return; }
+            if (!conector) { _toast('Falta configurar el servidor en ⚙️', true); return; }
             // Las fallidas vuelven a la cola: el uid las protege de duplicarse,
             // así que reintentar siempre es seguro. Por la misma función que el
             // 🔄, que además les saca la marca de fallida (con la marca, se

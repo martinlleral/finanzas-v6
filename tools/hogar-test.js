@@ -18,6 +18,9 @@
  * OTRA planilla, formato nuevo» pasa en las anteriores porque no conocen el
  * formato: protege el nuevo, no reproduce un bug viejo.)
  */
+// El caso «Config guardada para ESTA planilla y la primera lectura falla» es de la
+// fase 1 del conector (06/12/2026): si la clave del caché deja de ser la URL del
+// script, ningún otro caso lo nota. Pasa contra 07731e8 y falla contra ese mutante.
 const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
 const path = require('path');
 
@@ -486,6 +489,13 @@ const CASOS = [
     ver: (e, x) => PAR_COMPLETO(x.movimientos),
     extra: (page) => page.evaluate(MOVIMIENTOS_EN_LA_PLANILLA),
     porque: 'El servidor corta en 500 y la marca iba al final: con un texto largo, la extracción quedaba sin marca y, con el módulo oculto, como ahorro.',
+  },
+  {
+    nombre: 'Config guardada para ESTA planilla y la primera lectura falla → arranca con las categorías de la casa',
+    api: true, filas: 'vacia', lecturaFalla: true, cfgPlanilla: { url: 'misma', schema: ESQUEMA_FAMILIAR },
+    ver: (e) => [[e.negocio === true && e.categorias.includes('Mar de Pan'),
+      'tiene que usar la copia guardada con la URL de esta planilla como clave']],
+    porque: 'La copia de las categorías se guarda con la planilla como clave. Si la clave cambia sin migrar (pasó cerca al sacar el conector), cada teléfono pierde su copia y, sin señal, vuelve a la genérica.',
   },
   {
     nombre: 'Config ya guardada para OTRA planilla (formato nuevo) → una planilla vacía arranca con la genérica',

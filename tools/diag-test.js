@@ -10,6 +10,10 @@
  * Uso: node tools/diag-test.js index.html
  *
  * Contra el cliente v7.6 pasan 2 de 5.
+ *
+ * Los casos «ok sin confirmar el uid» y «describe la configuración» son de la
+ * fase 1 del conector (06/12/2026): pasan contra 07731e8 y cada uno falla contra
+ * el mutante que rompe lo suyo.
  */
 const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
 const path = require('path');
@@ -43,6 +47,8 @@ const PREPARAR = ({ gets, posts }) => {
     window.__posts.push(body);
     const k = posts[window.__posts.length - 1] || posts[posts.length - 1];
     if (k === '404') return html404();
+    // Contesta ok sin escribir ni saltear el uid (un `{ok:true, written:0}`).
+    if (k === 'ok-sin-uid') return json({ ok: true, written: 0, writtenUids: [], skipped: [] });
     const ya = window.__filas.some(r => r.u === body.uid);
     if (ya && k !== 'ok-duplica') return json({ ok: true, written: 0, writtenUids: [], skipped: [body.uid] });
     window.__filas.push({ d: body.date, t: body.type, c: body.category, u: body.uid });
@@ -94,6 +100,26 @@ const CASOS = [
       [t.indexOf('SECRETO') === -1 && t.indexOf('XYZ') === -1, 'no puede filtrar el id de la URL ni la clave de la redirección'],
     ],
     porque: '"Respuesta ilegible (404)" no alcanza para saber si lo roto es la URL, la publicación o los datos.',
+  },
+  {
+    nombre: 'El servidor dice ok sin confirmar el uid → el 🩺 dice que por eso se traba la cola',
+    guion: { gets: ['datos'], posts: ['ok-sin-uid', 'ok-sin-uid'] },
+    ver: (t) => [
+      [/¿confirma el uid\?: ❌/.test(t), 'tiene que decir que el servidor no confirmó el uid'],
+      [!/¿confirma el uid\?: ✅/.test(t), 'no puede dar ✅ si el uid no volvió'],
+    ],
+    porque: 'Es la causa de una cola trabada con el servidor «andando»: un ok sin el uid no saca nada de la cola.',
+  },
+  {
+    nombre: 'Describe la configuración antes de probar: servidor, forma de la URL y token',
+    guion: { gets: ['datos'], posts: ['ok', 'ok'] },
+    ver: (t) => [
+      [/servidor configurado: sí/.test(t), 'tiene que decir que hay servidor'],
+      [/forma de la URL: script\.google\.com\/macros\/s\/<id de \d+>\/exec/.test(t), 'tiene que mostrar la forma de la URL sin el id'],
+      [/token configurado: sí \(4 chars\)/.test(t), 'tiene que decir que hay token y su largo, no el token'],
+      [t.indexOf('SECRETO') === -1, 'no puede filtrar el id de la URL'],
+    ],
+    porque: 'Un diagnóstico pegado en un chat tiene que separar «no hay servidor» de «hay servidor y falla», sin regalar la llave.',
   },
   {
     nombre: 'Dos toques seguidos al botón → una sola corrida',

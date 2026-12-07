@@ -26,6 +26,12 @@
  * una guarda y pasa en las dos versiones.
  * El C además falla contra un mutante que reencola sin olvidar lo borrado: la
  * fila borrada vuelve a la planilla.
+ *
+ * Los cinco casos de la fase 1 del conector (06/12/2026: «ok sin el uid»,
+ * «backend viejo», «Unauthorized», «editar» y «no se encontró») miran conductas
+ * que ya existían y que ninguna suite cubría: rompiendo el conector a propósito
+ * (16 mutantes), las suites de antes atraparon 6. Pasan contra 07731e8 (antes del
+ * conector) y contra la rama, y cada uno falla contra el mutante que rompe lo suyo.
  */
 const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
 const path = require('path');
@@ -39,9 +45,10 @@ const PREPARAR = (guion) => {
   const realFetch = window.fetch;
   window.fetch = async (url, opt) => {
     if (!opt || opt.method !== 'POST') {
-      // GET getRawData → devolver el sheet falso
-      return { ok: true, status: 200, json: async () => window.__sheet,
-               text: async () => JSON.stringify(window.__sheet) };
+      // GET getRawData → devolver el sheet falso (o el error que diga el caso)
+      const cuerpo = window.__getError ? { error: window.__getError } : window.__sheet;
+      return { ok: true, status: 200, json: async () => cuerpo,
+               text: async () => JSON.stringify(cuerpo) };
     }
     const body = JSON.parse(opt.body);
     if (body.action === 'deleteTransaction') {
@@ -52,6 +59,14 @@ const PREPARAR = (guion) => {
       return { ok: true, status: 200,
                text: async () => JSON.stringify({ ok: true, deleted: antes - window.__sheet.length }) };
     }
+    if (body.action === 'updateTransaction') {
+      // Como el backend: edita por uid las claves que lleguen en `changes`.
+      window.__otras.push(body);
+      const fila = window.__sheet.find(r => body.uid && r.u === body.uid);
+      if (fila) Object.keys(body.changes || {}).forEach(k => { fila[k] = body.changes[k]; });
+      return { ok: true, status: 200,
+               text: async () => JSON.stringify({ ok: true, updated: fila ? 1 : 0 }) };
+    }
     window.__posts.push(body);
     const i = window.__posts.length - 1;
     const resp = window.__guion[i] || window.__guion[window.__guion.length - 1] || { kind: 'ok' };
@@ -59,7 +74,7 @@ const PREPARAR = (guion) => {
     // El servidor idempotente: escribe solo los uid que no estén
     const txs = body.txs || [body];
     window.__escritosEnEstePost = [];
-    if (resp.kind === 'ok' || resp.kind === 'ok-pero-sin-respuesta') {
+    if (resp.kind === 'ok' || resp.kind === 'ok-pero-sin-respuesta' || resp.kind === 'ok-viejo') {
       txs.forEach(t => {
         if (t.uid && window.__sheet.some(r => r.u === t.uid)) return;  // dedupe por uid
         window.__escritosEnEstePost.push(t.uid);
@@ -74,6 +89,16 @@ const PREPARAR = (guion) => {
       const salteados = txs.map(t => t.uid).filter(u => u && !escritos.includes(u));
       return { ok: true, status: 200, text: async () => JSON.stringify({
         ok: true, written: escritos.length, writtenUids: escritos, skipped: salteados }) };
+    }
+    if (resp.kind === 'ok-sin-mi-uid') {
+      // Contesta ok, pero no escribió ni salteó este uid: `ok` dice «terminé»,
+      // no «guardé lo tuyo». Pasó con un `{ok:true, written:0}`.
+      return { ok: true, status: 200, text: async () => JSON.stringify({
+        ok: true, written: 0, writtenUids: [], skipped: [] }) };
+    }
+    if (resp.kind === 'ok-viejo') {
+      // Un backend anterior a la v7: escribe y contesta ok, sin decir qué uid.
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, written: txs.length }) };
     }
     if (resp.kind === 'ok-pero-sin-respuesta') {
       // ESTE es el caso que generaba los duplicados: el servidor escribió,
@@ -177,6 +202,71 @@ const CASOS = [
     guion: [{ kind: 'ok' }, { kind: 'ok' }],
     esperado: { filasEnSheet: 2, cola: 0, deadLetter: 0 },
     porque: '"Niñera $8000" dos veces el mismo día pasa de verdad. Purgar por firma perdería uno EN SILENCIO.',
+  },
+  {
+    nombre: 'El servidor dice ok pero NO confirma el uid → el movimiento sigue en la cola y sube después',
+    guion: [{ kind: 'ok-sin-mi-uid' }, { kind: 'ok' }],
+    esperado: { filasEnSheet: 1, cola: 0, deadLetter: 0, optimistas: 0, posts: 2 },
+    porque: 'Un ok que no trae el uid propio no saca nada de la cola: si lo sacara, el gasto no estaría en ningún lado (pasó con {ok:true, written:0}).',
+  },
+  {
+    nombre: 'Backend viejo, sin writtenUids → se confía en el ok y la cola no se traba',
+    guion: [{ kind: 'ok-viejo' }],
+    esperado: { filasEnSheet: 1, cola: 0, deadLetter: 0, optimistas: 0, posts: 1 },
+    porque: 'Un teléfono nuevo contra un script viejo no puede hacer otra cosa: bloquear la cola sería peor.',
+  },
+  {
+    nombre: 'La lectura vuelve con «Unauthorized» → avisa que el token no coincide',
+    guion: [{ kind: 'ok' }],
+    pasos: async (page) => page.evaluate(async () => {
+      await new Promise(r => setTimeout(r, 300));
+      window.__getError = 'Unauthorized';
+      const t = document.getElementById('toast'); t.innerText = '';
+      const r = await fetchSync();
+      return { lecturaDevolvio: r, avisoToken: /token de acceso no coincide/.test(t.innerText) };
+    }),
+    esperado: { filasEnSheet: 1, cola: 0 },
+    esperadoExtraValores: { lecturaDevolvio: false, avisoToken: true },
+    porque: 'El token mal configurado es la falla más probable: «Error al sincronizar» a secas no dice qué hacer.',
+  },
+  {
+    nombre: 'Editar un movimiento ya subido → el cambio viaja con su uid y llega a la planilla',
+    guion: [{ kind: 'ok' }],
+    pasos: async (page) => {
+      await page.waitForTimeout(800);
+      return page.evaluate(async () => {
+        const tx = TRANSACTIONS.find(t => t && t.desc === 'Niñera');
+        const r = await updateTxFromSheet(tx, { desc: 'Niñera tarde', a: 9000 });
+        const fila = window.__sheet[0] || {};
+        return { editado: r, enPlanilla: fila.desc + ' $' + fila.a,
+                 editadoPorUid: window.__otras.some(o => o.action === 'updateTransaction' && o.uid === tx._uid) };
+      });
+    },
+    esperado: { filasEnSheet: 1, cola: 0 },
+    esperadoExtraValores: { editado: true, enPlanilla: 'Niñera tarde $9000', editadoPorUid: true },
+    porque: 'Editar en el teléfono y que la planilla siga con el valor viejo es un error que nadie ve hasta el cierre del mes.',
+  },
+  {
+    nombre: 'Borrar o editar algo que la planilla ya no tiene → lo dice, no queda en silencio',
+    guion: [{ kind: 'ok' }],
+    pasos: async (page) => {
+      await page.waitForTimeout(800);
+      return page.evaluate(async () => {
+        const t = document.getElementById('toast');
+        const tx = TRANSACTIONS.find(x => x && x.desc === 'Niñera');
+        window.__sheet = [];                       // alguien la borró de la planilla
+        t.innerText = '';
+        await updateTxFromSheet(tx, { desc: 'Niñera 2' });
+        const avisoEditar = /No se encontró/.test(t.innerText);
+        t.innerText = '';
+        await deleteTxFromSheet(tx);
+        const avisoBorrar = /No se encontró/.test(t.innerText);
+        return { avisoEditar, avisoBorrar };
+      });
+    },
+    esperado: { cola: 0 },
+    esperadoExtraValores: { avisoEditar: true, avisoBorrar: true },
+    porque: 'Antes era silencio total: la fila seguía (o no estaba) en la planilla y la pantalla mostraba otra cosa sin explicación.',
   },
   {
     nombre: 'D11-A · Agotó los reintentos con el teléfono bloqueado → al volver a la app se sube solo, sin duplicar',

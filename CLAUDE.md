@@ -56,7 +56,8 @@ A Fecha | B Tipo | C Categoría | D Subcategoría | E Monto | F Descripción | G
 - Variables de layout en `:root`: `--pad-x` (padding lateral de las vistas) y `--sa-*` (safe-area del notch; valen 0px sin `viewport-fit=cover`).
 - `--amt-chars` la escribe `setAmountDisplay()` y la consume el `clamp()` de `.amount-display`. **Ese es el único lugar que puede escribir el monto en pantalla.**
 - El coeficiente `0.62` del clamp es el ancho de avance de un dígito en Outfit 300. **Si se cambia la tipografía, re-medirlo con Playwright**, no adivinarlo (medido 31/7/2026: 0.59).
-- Todo POST pasa por `apiPost()`, que usa `Content-Type: text/plain;charset=utf-8` **a propósito**: `application/json` no es CORS-safelisted y dispara un preflight que Apps Script no responde. Volver a `no-cors` reintroduce los duplicados.
+- **Toda conversación con donde viven los datos pasa por `conector`** (spec de B, §3): leer, agregar, editar, borrar, guardar la config y el 🩺. Hoy hay uno, `crearConectorAppsScript()`; B y C son otro conector con el mismo contrato (está escrito arriba de esa función). La cola, los reintentos, el buffer optimista y el dead-letter son de la app, no del conector. Sin destino configurado `conector` es `null`: es la demo (`IS_DEMO`). Lo que todavía lee `API_URL`/`API_TOKEN` directo es el ⚙️ de Apps Script (QR, «Cambiar URL», el estado del token): se reemplaza en la fase 4.
+- Todo POST a Apps Script pasa por `apiPost(url, payload)` (lo llama solo su conector), que usa `Content-Type: text/plain;charset=utf-8` **a propósito**: `application/json` no es CORS-safelisted y dispara un preflight que Apps Script no responde. Volver a `no-cors` reintroduce los duplicados.
 - El `uid` **tiene que viajar al servidor** en cada POST. Es lo único que evita que un reintento escriba la fila dos veces.
 - La config se serializa con `jsonToB64`/`b64ToJson` (TextEncoder). **No usar `btoa` directo**: escribe latin-1, rompe los acentos y explota con un emoji.
 - Offline-first: funciona sin API configurada
@@ -78,11 +79,11 @@ Es seguro para el uso diario: escribe solo en esa pestaña, tiene un assert de q
 ## Tests (requieren `npm i -g playwright`)
 
 ```bash
-node tools/sync-test.js index.html          # motor de sincronización — 9/9
+node tools/sync-test.js index.html          # motor de sincronización — 14/14
 node tools/auth-test.js server/apps_script.gs     # autenticación — 11/11
 node tools/backend-test.js server/apps_script.gs  # backend contra hoja simulada — 29/29
-node tools/diag-test.js index.html          # el 🩺 de ⚙️ — 5/5
-node tools/hogar-test.js index.html         # módulos: modo hogar vs instancia familiar — 32/32
+node tools/diag-test.js index.html          # el 🩺 de ⚙️ — 7/7
+node tools/hogar-test.js index.html         # módulos: modo hogar vs instancia familiar — 33/33
 node tools/layout-harness.js index.html     # layout — 0 fallas de 105 mediciones
 node tools/smoke-test.js index.html         # flujo end-to-end + calibración tipográfica
 node tools/torta-test.js index.html         # colores de las tortas — 38/38
@@ -101,6 +102,8 @@ node tools/fecha-test.js index.html         # la fecha de un gasto, en hora del 
 - **`fecha-test.js`** fija el reloj a las 22:30 del 31/12 en hora argentina (en UTC ya es 1/1) y mira la fecha que propone la confirmación, la que se guarda con el campo vacío, el mes que exporta «Exportar mes» y el día del caché de los avisos; el mediodía del mismo día es el control. Además, ninguna fecha de calendario puede armarse con `toISOString().slice(…)`: da la fecha en UTC, y de 21 a 24 h ya es mañana. Para una fecha, `fechaLocal()`. Contra `694640f` pasa **1 de 3** (el control).
 
 - **`avisos-test.js`** mira que los avisos del hogar hablen en impersonal («se gastó», «el patrimonio del hogar»). En un hogar de dos, «gastaste… Aflojá un toque» le llega a quien tenga el teléfono por un gasto que pudo hacer la otra persona. Dos mitades: todos los textos de `_computeInsightsInner` salvo los del negocio (que le hablan a quien lo lleva), y tres escenarios con fecha fija que disparan los avisos con verbo, con un chequeo de **qué** avisos aparecieron para que el léxico no pase solo. Contra `22baddd` pasa **0 de 4**; con los avisos apagados (un mutante), los tres escenarios fallan por cobertura.
+
+**Mutantes del conector (fase 1, 06/12/2026):** se rompió a propósito cada método del conector (16 mutantes). Con las suites de antes se atrapaban 6: no miraban «ok sin el uid», el aviso del token, una lectura fallida leída como planilla vacía, que editar y borrar lleguen y avisen, la clave del caché de config ni dos líneas del 🩺. Se sumaron 8 casos (sync, hogar, diag) que pasan contra `07731e8` y matan a los 10 que sobrevivían. El arnés queda en `tools/mutantes-conector.py` (hoy 18 mutantes más un control que no rompe nada; ~45 min). **Si se toca el conector, correrlo: tiene que atraparlos a todos y el control tiene que pasar.**
 
 **Correr los diez antes de tocar el motor de sync, la auth, el diagnóstico, los módulos, los avisos, las fechas o el CSS de layout.** Ojo: `smoke-test.js` y `layout-harness.js` regeneran `shot-375-home.png`; si no cambió nada visual, descartarlo con `git checkout -- shot-375-home.png`.
 
