@@ -78,7 +78,7 @@ Es seguro para el uso diario: escribe solo en esa pestaña, tiene un assert de q
 ## Tests (requieren `npm i -g playwright`)
 
 ```bash
-node tools/sync-test.js index.html          # motor de sincronización — 5/5
+node tools/sync-test.js index.html          # motor de sincronización — 9/9
 node tools/auth-test.js server/apps_script.gs     # autenticación — 11/11
 node tools/backend-test.js server/apps_script.gs  # backend contra hoja simulada — 29/29
 node tools/diag-test.js index.html          # el 🩺 de ⚙️ — 5/5
@@ -87,9 +87,10 @@ node tools/layout-harness.js index.html     # layout — 0 fallas de 105 medicio
 node tools/smoke-test.js index.html         # flujo end-to-end + calibración tipográfica
 node tools/torta-test.js index.html         # colores de las tortas — 38/38
 node tools/avisos-test.js index.html        # avisos del hogar en impersonal — 4/4
+node tools/fecha-test.js index.html         # la fecha de un gasto, en hora del teléfono — 3/3
 ```
 
-- **`sync-test.js`** cubre los caminos donde un bug **no se ve**: la transacción se escribe dos veces o desaparece en silencio. Mockea el servidor y verifica el estado real de la cola, el buffer optimista y los POST. Contra el código previo a la v3 pasa **1 de 5** (el primero falla con `filasEnSheet: esperaba 1, hubo 2`, que es el bug reproducido).
+- **`sync-test.js`** cubre los caminos donde un bug **no se ve**: la transacción se escribe dos veces o desaparece en silencio. Mockea el servidor y verifica el estado real de la cola, el buffer optimista y los POST. Contra el código previo a la v3 pasaban **1 de los 5 primeros** (el primero falla con `filasEnSheet: esperaba 1, hubo 2`, que es el bug reproducido). Los casos D11 simulan un Android con ahorro de batería y el teléfono bloqueado: se agotan los 8 reintentos y, al volver a la app (`visibilitychange`) o al abrirla de cero, el movimiento se sube solo, sin duplicar aunque el primer envío hubiera llegado; un rechazo no se reenvía y un fallido que se borró no vuelve. Contra `694640f` pasa **6 de 9**.
 - **`auth-test.js`** mockea `PropertiesService` para correr `checkAuth_` fuera de Google. Contra la versión previa pasa **2 de 11**.
 - **`backend-test.js`** corre el `.gs` real contra un Google Sheets simulado: idempotencia por uid, validar-todo-antes-de-escribir, truncado de config vs descripción, lock ocupado, expansión de grilla, delete por uid. Es la otra mitad de `sync-test.js` (que prueba el cliente contra un servidor simulado). Contra el backend previo a la v7 pasa **0 de 16** (hoy son 29 casos: se sumaron `instalar()`, `ping` y la versión en las respuestas).
 - **`diag-test.js`** prueba el diagnóstico de conexión contra un servidor simulado. Existe porque el 🩺 informó «IDEMPOTENCIA ❌ — puede duplicar» cuando el servidor no había duplicado: lo que había fallado era el segundo envío de la prueba. **Un diagnóstico que miente manda a buscar una falla que no existe.** Contra el cliente v7.6 pasa **2 de 5**.
@@ -97,9 +98,11 @@ node tools/avisos-test.js index.html        # avisos del hogar en impersonal —
 - **`torta-test.js`** dibuja las cuatro tortas reales con los tres esquemas del código y mira los colores que quedaron en el gráfico. El color sale del **orden en el menú** (`coloresTorta`), no de un hash del nombre: con 12 colores, el hash hacía chocar dos categorías ya con 5 o 6 porciones. Contra el código anterior (`22e4bdd`) pasa **14 de 37**; contra `38b9057`, que tenía 12 colores, falla solo el hogar de 13 categorías.
 - **`layout-harness.js`**: 7 viewports × 10 vistas × 4 modales, con montos de 9 dígitos tipeados por la ruta real y stress de `$123.456.789`. **Assertion: 0 fallas.** Baseline del 31/7/2026 antes de los fixes: 105.
 
+- **`fecha-test.js`** fija el reloj a las 22:30 del 31/12 en hora argentina (en UTC ya es 1/1) y mira la fecha que propone la confirmación, la que se guarda con el campo vacío, el mes que exporta «Exportar mes» y el día del caché de los avisos; el mediodía del mismo día es el control. Además, ninguna fecha de calendario puede armarse con `toISOString().slice(…)`: da la fecha en UTC, y de 21 a 24 h ya es mañana. Para una fecha, `fechaLocal()`. Contra `694640f` pasa **1 de 3** (el control).
+
 - **`avisos-test.js`** mira que los avisos del hogar hablen en impersonal («se gastó», «el patrimonio del hogar»). En un hogar de dos, «gastaste… Aflojá un toque» le llega a quien tenga el teléfono por un gasto que pudo hacer la otra persona. Dos mitades: todos los textos de `_computeInsightsInner` salvo los del negocio (que le hablan a quien lo lleva), y tres escenarios con fecha fija que disparan los avisos con verbo, con un chequeo de **qué** avisos aparecieron para que el léxico no pase solo. Contra `22baddd` pasa **0 de 4**; con los avisos apagados (un mutante), los tres escenarios fallan por cobertura.
 
-**Correr los nueve antes de tocar el motor de sync, la auth, el diagnóstico, los módulos, los avisos o el CSS de layout.** Ojo: `smoke-test.js` y `layout-harness.js` regeneran `shot-375-home.png`; si no cambió nada visual, descartarlo con `git checkout -- shot-375-home.png`.
+**Correr los diez antes de tocar el motor de sync, la auth, el diagnóstico, los módulos, los avisos, las fechas o el CSS de layout.** Ojo: `smoke-test.js` y `layout-harness.js` regeneran `shot-375-home.png`; si no cambió nada visual, descartarlo con `git checkout -- shot-375-home.png`.
 
 ## Seguridad: el token
 

@@ -13,17 +13,27 @@
  *     git show <commit-anterior-a-la-v3>:index.html > /tmp/viejo.html
  *     node tools/sync-test.js /tmp/viejo.html
  *
- * Contra el código previo a la v3 pasan 1 de 5. El primero falla con
- * `filasEnSheet: esperaba 1, hubo 2` y `uidsEnviados: ["", ""]`: el cliente
- * viejo mandaba el uid vacío y una sola transacción terminaba escrita dos
- * veces. Ese es, exactamente, el bug que se veía en el sheet.
+ * Contra el código previo a la v3 pasaban 1 de los 5 primeros. El primero
+ * falla con `filasEnSheet: esperaba 1, hubo 2` y `uidsEnviados: ["", ""]`: el
+ * cliente viejo mandaba el uid vacío y una sola transacción terminaba escrita
+ * dos veces. Ese es, exactamente, el bug que se veía en el sheet.
+ *
+ * Los casos «al volver a la app» (D11) simulan un Android con ahorro de
+ * batería: con la pantalla bloqueada fallan todos los envíos, se agotan los 8
+ * reintentos y el movimiento queda en fallidos (medido el 28/11/2026). Contra
+ * 694640f pasan 6 de 9: fallan el del gasto que queda trabado (A), el del
+ * borrado (C) y el de la app que se abre de cero (D); el del rechazo (B) es
+ * una guarda y pasa en las dos versiones.
+ * El C además falla contra un mutante que reencola sin olvidar lo borrado: la
+ * fila borrada vuelve a la planilla.
  */
 const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
 const path = require('path');
 
 // Prepara la página: API configurada + fetch mockeado
 const PREPARAR = (guion) => {
-  window.__posts = [];
+  window.__posts = [];            // solo las altas (addTransaction/s)
+  window.__otras = [];            // los borrados
   window.__guion = guion;         // respuestas por índice de POST
   window.__sheet = [];            // filas "escritas" en el sheet falso
   const realFetch = window.fetch;
@@ -34,26 +44,44 @@ const PREPARAR = (guion) => {
                text: async () => JSON.stringify(window.__sheet) };
     }
     const body = JSON.parse(opt.body);
+    if (body.action === 'deleteTransaction') {
+      // Como el backend: borra por uid.
+      window.__otras.push(body);
+      const antes = window.__sheet.length;
+      window.__sheet = window.__sheet.filter(r => !(body.uid && r.u === body.uid));
+      return { ok: true, status: 200,
+               text: async () => JSON.stringify({ ok: true, deleted: antes - window.__sheet.length }) };
+    }
     window.__posts.push(body);
     const i = window.__posts.length - 1;
     const resp = window.__guion[i] || window.__guion[window.__guion.length - 1] || { kind: 'ok' };
 
     // El servidor idempotente: escribe solo los uid que no estén
     const txs = body.txs || [body];
+    window.__escritosEnEstePost = [];
     if (resp.kind === 'ok' || resp.kind === 'ok-pero-sin-respuesta') {
       txs.forEach(t => {
         if (t.uid && window.__sheet.some(r => r.u === t.uid)) return;  // dedupe por uid
+        window.__escritosEnEstePost.push(t.uid);
         window.__sheet.push({ d: t.date, t: t.type, c: t.category, s: t.subcategory,
                               a: t.amount, desc: t.description, p: t.paymentMethod || '',
                               u: t.uid || '' });
       });
     }
     if (resp.kind === 'ok') {
-      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, written: txs.length, skipped: [] }) };
+      // Como el backend v7+: dice qué uid escribió y cuál salteó por repetido.
+      const escritos = window.__escritosEnEstePost || [];
+      const salteados = txs.map(t => t.uid).filter(u => u && !escritos.includes(u));
+      return { ok: true, status: 200, text: async () => JSON.stringify({
+        ok: true, written: escritos.length, writtenUids: escritos, skipped: salteados }) };
     }
     if (resp.kind === 'ok-pero-sin-respuesta') {
       // ESTE es el caso que generaba los duplicados: el servidor escribió,
       // pero la respuesta no vuelve (corte de red a mitad del 302).
+      throw new TypeError('Failed to fetch');
+    }
+    if (resp.kind === 'sin-red') {
+      // Pantalla bloqueada con ahorro de batería: el envío ni sale.
       throw new TypeError('Failed to fetch');
     }
     if (resp.kind === 'transitorio') {
@@ -89,7 +117,27 @@ const ESTADO = () => ({
   optimistas: OPTIMISTIC_TXS.length,
   deadLetter: (typeof _deadLetterCount === 'function' ? _deadLetterCount() : 0),
   uidsEnviados: window.__posts.map(p => p.uid || (p.txs || []).map(t => t.uid).join(',')),
+  uidsDistintos: new Set(window.__posts.map(p => p.uid || (p.txs || []).map(t => t.uid).join(','))).size,
 });
+
+// Insiste hasta que el movimiento cae en fallidos (8 envíos que no vuelven).
+const AGOTAR_REINTENTOS = async () => {
+  for (let i = 0; i < 20 && _deadLetterCount() === 0; i++) await processPendingQueue();
+};
+
+// Se bloquea el teléfono y se vuelve a la app: es lo que dispara un Android al
+// desbloquear. `online` no se dispara en ese caso (medido el 28/11).
+const VOLVER_A_LA_APP = () => {
+  const poner = (estado) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => estado });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => estado === 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  poner('hidden');
+  poner('visible');
+};
+
+const OCHO_SIN_VOLVER = [{ kind: 'ok-pero-sin-respuesta' }, ...Array(7).fill({ kind: 'sin-red' })];
 
 const CASOS = [
   {
@@ -130,6 +178,69 @@ const CASOS = [
     esperado: { filasEnSheet: 2, cola: 0, deadLetter: 0 },
     porque: '"Niñera $8000" dos veces el mismo día pasa de verdad. Purgar por firma perdería uno EN SILENCIO.',
   },
+  {
+    nombre: 'D11-A · Agotó los reintentos con el teléfono bloqueado → al volver a la app se sube solo, sin duplicar',
+    // El primer envío LLEGÓ (se perdió la respuesta) y los otros 7 no salieron:
+    // es el caso en que reencolar podría duplicar la fila.
+    guion: [...OCHO_SIN_VOLVER, { kind: 'ok' }],
+    pasos: async (page) => {
+      await page.evaluate(AGOTAR_REINTENTOS);
+      const antes = await page.evaluate(ESTADO);
+      await page.evaluate(VOLVER_A_LA_APP);
+      await page.waitForTimeout(1500);
+      return { deadLetterAlBloquear: antes.deadLetter, filasAlBloquear: antes.filasEnSheet };
+    },
+    esperado: { filasEnSheet: 1, cola: 0, deadLetter: 0, optimistas: 0, posts: 9, uidsDistintos: 1 },
+    esperadoExtraValores: { deadLetterAlBloquear: 1, filasAlBloquear: 1 },
+    porque: 'Antes quedaba en «no se pudo subir» hasta tocar 🔄. El reintento lleva el mismo uid y el servidor lo saltea: una sola fila.',
+  },
+  {
+    nombre: 'D11-B · Un rechazo del servidor NO se reenvía solo al volver a la app',
+    guion: [{ kind: 'fatal' }],
+    pasos: async (page) => {
+      await page.waitForTimeout(300);
+      await page.evaluate(VOLVER_A_LA_APP);
+      await page.waitForTimeout(800);
+      return {};
+    },
+    esperado: { filasEnSheet: 0, deadLetter: 1, posts: 1 },
+    porque: 'Un «Tipo inválido» no se arregla reintentando: reenviarlo en cada desbloqueo sería un error nuevo cada vez.',
+  },
+  {
+    nombre: 'D11-C · Un fallido que se BORRÓ no vuelve a subirse al volver a la app',
+    guion: [...OCHO_SIN_VOLVER, { kind: 'ok' }],
+    pasos: async (page) => {
+      await page.evaluate(AGOTAR_REINTENTOS);
+      const borrado = await page.evaluate(async () => {
+        const tx = TRANSACTIONS.find(t => t && t._failed);
+        return tx ? await deleteTxFromSheet(tx) : 'no había fallido';
+      });
+      await page.waitForTimeout(300);
+      await page.evaluate(VOLVER_A_LA_APP);
+      await page.waitForTimeout(1500);
+      await page.evaluate(() => fetchSync());
+      const sigueEnPantalla = await page.evaluate(() => TRANSACTIONS.some(t => t && t.desc === 'Niñera'));
+      return { borrado, sigueEnPantalla };
+    },
+    esperado: { filasEnSheet: 0, cola: 0, deadLetter: 0, optimistas: 0, posts: 8 },
+    esperadoExtraValores: { borrado: true, sigueEnPantalla: false },
+    porque: 'Si quedara en fallidos, el reintento automático subiría algo que la persona borró (y con el primer envío llegado, la fila borrada volvería).',
+  },
+  {
+    nombre: 'D11-D · Si la app se volvió a abrir de cero, el fallido también se sube solo',
+    // Android descarta las pestañas de fondo: al volver, la página se carga de
+    // nuevo y no hay `visibilitychange`. Lo que quedó de la sesión anterior:
+    alAbrir: () => {
+      const tx = { _uid: 'tx_sesion_anterior', d: '2026-11-26', t: 'Egreso', c: 'HogarYVida',
+                   s: 'Familia', a: 8000, desc: 'Niñera', p: '', _failed: true };
+      localStorage.setItem('FINANZAS_OPTIMISTIC', JSON.stringify([tx]));
+      localStorage.setItem('FINANZAS_FAILED', JSON.stringify([
+        { id: 1, txs: [tx], attempts: 8, error: 'TypeError: Failed to fetch', at: '2026-11-26T17:13:00.000Z' }]));
+    },
+    guion: [{ kind: 'ok' }],
+    esperado: { filasEnSheet: 1, cola: 0, deadLetter: 0, optimistas: 0, posts: 1 },
+    porque: 'Volver a la app también es abrirla de nuevo. Y un fallido de antes de esta versión (sin nada nuevo guardado) también vuelve.',
+  },
 ];
 
 (async () => {
@@ -145,8 +256,23 @@ const CASOS = [
       localStorage.setItem('FINANZAS_API_URL', 'https://fake.example/exec');
       localStorage.setItem('FINANZAS_API_TOKEN', 'test');
     });
+    if (caso.alAbrir) {
+      // El estado y el servidor falso tienen que estar ANTES de que cargue.
+      await page.addInitScript(caso.alAbrir);
+      await page.addInitScript(PREPARAR, caso.guion);
+    }
     await page.goto(file, { waitUntil: 'networkidle' });
     await page.waitForTimeout(300);
+    if (caso.alAbrir) {
+      await page.waitForTimeout(1500);
+      const real = await page.evaluate(ESTADO);
+      const fallas = Object.entries(caso.esperado)
+        .filter(([k, v]) => real[k] !== v)
+        .map(([k, v]) => `${k}: esperaba ${v}, hubo ${real[k]}`);
+      resultados.push({ caso: caso.nombre, ok: fallas.length === 0, fallas, real, porque: caso.porque });
+      await ctx.close();
+      continue;
+    }
     await page.evaluate(PREPARAR, caso.guion);
     await page.evaluate(() => { localStorage.removeItem('FINANZAS_FAILED');
                                 localStorage.removeItem('FINANZAS_PENDING');
@@ -155,13 +281,18 @@ const CASOS = [
     await page.evaluate(CARGAR_TX, { desc: 'Niñera', monto: 8000 });
     if (caso.dos) await page.evaluate(CARGAR_TX, { desc: 'Niñera', monto: 8000 });
 
-    // Dejar que corran los retries con backoff
-    await page.waitForTimeout(1200);
-    await page.evaluate(() => processPendingQueue());
-    await page.waitForTimeout(1500);
+    let extra = {};
+    if (caso.pasos) {
+      extra = await caso.pasos(page);
+    } else {
+      // Dejar que corran los retries con backoff
+      await page.waitForTimeout(1200);
+      await page.evaluate(() => processPendingQueue());
+      await page.waitForTimeout(1500);
+    }
 
     const estado = await page.evaluate(ESTADO);
-    const extra = caso.esperadoExtra ? await caso.esperadoExtra(page) : {};
+    if (caso.esperadoExtra) extra = { ...extra, ...(await caso.esperadoExtra(page)) };
     const esperado = { ...caso.esperado, ...(caso.esperadoExtraValores || {}) };
     const real = { ...estado, ...extra };
     const fallas = Object.entries(esperado)

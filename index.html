@@ -1246,7 +1246,7 @@
            de iOS cachean fuerte, así que un dispositivo puede quedar semanas en
            una versión vieja mientras otro ya tiene la nueva, y el síntoma es el
            mismo. Bumpearla en cada deploy que toque el motor de sync. */
-        const APP_VERSION = 'v7.8';
+        const APP_VERSION = 'v7.9';
 
         /* Identidad del ALMACENAMIENTO, no del teléfono.
          *
@@ -1671,27 +1671,32 @@
 
         /* --- HELPERS de fecha robustos --- */
 
+        // La fecha de calendario de un instante en la hora del teléfono
+        // ("YYYY-MM-DD"). Para una fecha nunca recortar el toISOString(): da
+        // la fecha en UTC, y en Argentina (UTC−3) de 21 a 24 h ya es mañana —
+        // el gasto del 31 a la noche caía en el mes siguiente.
+        // tools/fecha-test.js lo vigila.
+        function fechaLocal(d = new Date()) {
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const dia = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${dia}`;
+        }
+
         // Convierte cualquier string/Date a formato ISO "YYYY-MM-DD"
         // Tolera: "2025-11-05", "2025-11-05T12:34:56Z", "Wed Nov 05 2025 00:00:00 GMT-0300",
         //        "11/05/2025", null, undefined, Date object, etc.
         function parseDate(v) {
             if (!v) return '';
             if (v instanceof Date && !isNaN(v.getTime())) {
-                return v.toISOString().slice(0, 10);
+                return fechaLocal(v);
             }
             const s = String(v);
             // Caso happy: ya es ISO
             if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
             // Intentar parsear (cubre "Wed Nov 05 2025...", "11/05/2025", etc.)
             const parsed = new Date(s);
-            if (!isNaN(parsed.getTime())) {
-                // toISOString devuelve UTC; para evitar off-by-one por timezone,
-                // compongo manualmente con local date parts.
-                const y = parsed.getFullYear();
-                const m = String(parsed.getMonth() + 1).padStart(2, '0');
-                const d = String(parsed.getDate()).padStart(2, '0');
-                return `${y}-${m}-${d}`;
-            }
+            if (!isNaN(parsed.getTime())) return fechaLocal(parsed);
             return '';
         }
 
@@ -2032,9 +2037,8 @@
             document.getElementById('prevAmount').innerText = `$${currentTx.amount.toLocaleString()}`;
             document.getElementById('prevPath').innerText = `${currentTx.type} / ${currentTx.category} ${sub ? '/ ' + sub : ''}`;
             document.getElementById('descInput').value = '';
-            // Default fecha = hoy
-            const today = new Date().toISOString().slice(0, 10);
-            document.getElementById('txDate').value = today;
+            // Default fecha = hoy, en la hora del teléfono
+            document.getElementById('txDate').value = fechaLocal();
             // Reset medio de pago a ninguno
             currentTx.paymentMethod = '';
             _selectPayOpt(document.querySelector('.pay-opt[data-pay=""]'));
@@ -2100,7 +2104,7 @@
             }, 800);
 
             currentTx.desc = document.getElementById('descInput').value;
-            const txDate = document.getElementById('txDate').value || new Date().toISOString().slice(0, 10);
+            const txDate = document.getElementById('txDate').value || fechaLocal();
             const payMethod = currentTx.paymentMethod || '';
 
             document.getElementById('confirmView').classList.remove('active');
@@ -2401,17 +2405,28 @@
             catch (e) { return 0; }
         }
 
-        // Reintento manual de todo lo que quedó en el dead-letter (lo dispara el
-        // botón 🔄 cuando hay fallidas). Sin esto, el dead-letter se escribe y
-        // nadie lo lee nunca: las tx que caen ahí serían irrecuperables.
-        function reintentarFallidas() {
+        // 8 intentos, no 5: reintentar es SEGURO porque el servidor deduplica
+        // por uid. Un movimiento llega a los 8 solo por fallas de red o de un
+        // servidor ocupado: un rechazo va a fallidos en el acto, antes de
+        // agotarlos. Por eso agotarlos es la marca de «se puede reintentar».
+        const MAX_INTENTOS = 8;
+        const _agotoReintentos = (item) => (item.attempts || 0) >= MAX_INTENTOS;
+
+        // Devuelve a la cola lo que quedó en el dead-letter. El 🔄 lo devuelve
+        // todo; volver a la app (soloAgotadas), solo lo que falló por la red.
+        // Sin esto, el dead-letter se escribe y nadie lo lee nunca: las tx que
+        // caen ahí serían irrecuperables.
+        function reintentarFallidas(soloAgotadas = false) {
             let dl;
             try { dl = JSON.parse(localStorage.getItem('FINANZAS_FAILED') || '[]'); }
             catch (e) { return 0; }
-            if (!dl.length) return 0;
-            localStorage.removeItem('FINANZAS_FAILED');
+            const vuelven = soloAgotadas ? dl.filter(_agotoReintentos) : dl;
+            if (!vuelven.length) return 0;
+            const quedan = dl.filter(item => !vuelven.includes(item));
+            if (quedan.length) localStorage.setItem('FINANZAS_FAILED', JSON.stringify(quedan));
+            else localStorage.removeItem('FINANZAS_FAILED');
             const q = _loadQueue();
-            dl.forEach(item => {
+            vuelven.forEach(item => {
                 (item.txs || []).forEach(tx => {
                     const t = OPTIMISTIC_TXS.find(o => o && tx._uid && o._uid === tx._uid);
                     if (t) delete t._failed;
@@ -2422,7 +2437,27 @@
             _saveQueue(q);
             updatePendingIndicator();
             processPendingQueue();
-            return dl.length;
+            return vuelven.length;
+        }
+
+        // La persona borró un movimiento que no se había podido subir: deja
+        // de estar pendiente. Si quedara en el dead-letter, el próximo
+        // reintento (el 🔄 o volver a la app) lo subiría igual, y si el primer
+        // envío había llegado, la fila recién borrada volvería a la planilla.
+        function _olvidarFallida(uid) {
+            if (!uid) return;
+            const dl = _leerFallidas();
+            if (dl.length) {
+                // De una extracción dual se saca solo la mitad borrada.
+                const quedan = dl
+                    .map(item => ({ ...item, txs: (item.txs || []).filter(t => !(t && t._uid === uid)) }))
+                    .filter(item => item.txs.length > 0);
+                if (quedan.length) localStorage.setItem('FINANZAS_FAILED', JSON.stringify(quedan));
+                else localStorage.removeItem('FINANZAS_FAILED');
+            }
+            const idx = OPTIMISTIC_TXS.findIndex(t => t && t._uid === uid);
+            if (idx !== -1) { OPTIMISTIC_TXS.splice(idx, 1); saveOptimisticTxs(); }
+            updatePendingIndicator();
         }
 
         async function _drainQueue() {
@@ -2485,9 +2520,7 @@
                 } else {
                     item.attempts = (item.attempts || 0) + 1;
                     if (mine) { q[0] = item; _saveQueue(q); }
-                    // 8 intentos, no 5: ahora reintentar es SEGURO porque el
-                    // servidor deduplica por uid.
-                    if (item.attempts >= 8) {
+                    if (_agotoReintentos(item)) {
                         if (mine) { q.shift(); _saveQueue(q); }
                         _pushDeadLetter(item, r.error);
                         _toastSync('⚠️ No se pudo subir. Tocá 🔄 para reintentar.');
@@ -2509,12 +2542,29 @@
             setTimeout(() => { t.style.display = 'none'; t.style.color = ''; }, 5000);
         }
 
-        // Reintentar la cola automáticamente cuando el dispositivo vuelve a estar online.
-        // Esto hace que cargas hechas en el subte / en zonas sin señal se manden solas
-        // apenas recuperás conectividad.
-        window.addEventListener('online', () => {
-            if (PENDING_QUEUE.length > 0) processPendingQueue();
+        /* Volver a la app es la señal para reintentar.
+         *
+         * En un Android con ahorro de batería, con la pantalla bloqueada fallan
+         * todos los envíos: se agotaban los 8 reintentos y el gasto quedaba en
+         * «no se pudo subir» hasta que alguien tocara 🔄 (medido el 28/11/2026).
+         * `online` no alcanza: en ese caso no se dispara nunca. Desbloquear el
+         * teléfono o volver de otra app sí dispara `visibilitychange`.
+         *
+         * Vuelve solo lo que agotó los reintentos: un rechazo del servidor no
+         * se arregla reintentando. Y no duplica: el reintento lleva el mismo
+         * uid, así que si el primer envío había llegado (se perdió solo la
+         * respuesta), el servidor lo saltea. Lo llama también la carga de la
+         * página. tools/sync-test.js, casos D11. */
+        function _reanudarSync() {
+            if (!API_URL) return;
+            if (reintentarFallidas(true) === 0 && _loadQueue().length > 0) processPendingQueue();
+        }
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') _reanudarSync();
         });
+        // Cargas hechas en el subte o sin señal: se mandan solas apenas vuelve
+        // la conexión.
+        window.addEventListener('online', _reanudarSync);
 
         /* --- DATA & FETCH --- */
         async function fetchData(force = false) {
@@ -2670,6 +2720,10 @@
                 action: 'addTransaction',
                 token: API_TOKEN,
                 uid: 'cfg_' + kind + '_' + Date.now().toString(36),
+                // Instante en UTC a propósito, no fechaLocal(): ordena las
+                // filas de config. Mientras algún teléfono siga con una versión
+                // que manda UTC, mezclar las dos haría que una config nueva
+                // guardada entre las 21 y las 24 quede antes que una vieja.
                 date: new Date().toISOString(),
                 type: CONFIG_MARKER,
                 category: kind, // 'schema' o 'aliases'
@@ -2823,6 +2877,8 @@
             if (idx === -1) return false;
             const signature = _txSignature(tx);
             TRANSACTIONS.splice(idx, 1);
+            // Antes del await: que volver a la app mientras se borra no la reencole.
+            if (tx._uid) _olvidarFallida(tx._uid);
             processHistory();
             if (!IS_DEMO) localStorage.setItem('FINANZAS_CACHE', JSON.stringify(TRANSACTIONS));
             _rerenderActiveView();
@@ -3437,9 +3493,11 @@
                 applyDemoLabels();
             }
             aplicarModulos();
-            // Mostrar inmediatamente pendientes (de sesiones anteriores) y procesar
+            // Mostrar inmediatamente pendientes (de sesiones anteriores) y
+            // procesarlos. Abrir la app es también volver a ella: si Android
+            // descartó la pestaña de fondo, no hay `visibilitychange`.
             updatePendingIndicator();
-            if (PENDING_QUEUE.length > 0) processPendingQueue();
+            _reanudarSync();
             fetchData();
         });
         function processHistory() {
@@ -4461,7 +4519,7 @@
             // Firma barata: length + último tx + fecha de hoy. Cambia cualquiera y se invalida.
             const last = TRANSACTIONS[TRANSACTIONS.length - 1];
             const lastSig = last ? `${last.d}|${last.a}|${last.c}` : '';
-            return `${TRANSACTIONS.length}|${lastSig}|${new Date().toISOString().slice(0, 10)}`;
+            return `${TRANSACTIONS.length}|${lastSig}|${fechaLocal()}`;
         }
 
         // Para una vista, devuelve un array de objetos {icon, text, tone}
@@ -5056,7 +5114,7 @@
             const uid = 'diag_' + Date.now().toString(36);
             const sonda = {
                 action: 'addTransaction', token: API_TOKEN, uid: uid, origen: DEVICE_NAME,
-                date: new Date().toISOString().slice(0, 10), type: CONFIG_MARKER,
+                date: fechaLocal(), type: CONFIG_MARKER,
                 category: 'diagnostico', subcategory: '', amount: 0,
                 description: 'prueba de conexión · ' + DEVICE_NAME + ' · ' + APP_VERSION,
                 paymentMethod: ''
@@ -5116,15 +5174,11 @@
 
         async function reintentarPendientes() {
             if (!API_URL) { _toast('Falta configurar el servidor en ⚙️', true); return; }
-            // Las que habían agotado reintentos vuelven a la cola: el uid las
-            // protege de duplicarse, así que reintentar siempre es seguro.
-            const fallidas = _leerFallidas();
-            if (fallidas.length) {
-                const q = _loadQueue();
-                fallidas.forEach(i => q.push({ ...i, attempts: 0 }));
-                _saveQueue(q);
-                localStorage.removeItem('FINANZAS_FAILED');
-            }
+            // Las fallidas vuelven a la cola: el uid las protege de duplicarse,
+            // así que reintentar siempre es seguro. Por la misma función que el
+            // 🔄, que además les saca la marca de fallida (con la marca, se
+            // podían borrar mientras se estaban subiendo).
+            reintentarFallidas();
             _toast('Reintentando…');
             await processPendingQueue();
             renderSyncPanel();
@@ -5158,7 +5212,7 @@
             const p = pendientesLocales();
             if (!p.length) { _toast('No hay movimientos pendientes'); return; }
             descargarCSV('﻿' + _csvPendientes(p),
-                         `pendientes_${DEVICE_NAME}_${new Date().toISOString().slice(0, 10)}.csv`);
+                         `pendientes_${DEVICE_NAME}_${fechaLocal()}.csv`);
             _toast(`Descargados ${p.length} pendientes`);
         }
 
@@ -5197,7 +5251,7 @@
         function exportCSV(scope) {
             let txs = TRANSACTIONS.filter(t => t && t.d && t.t !== CONFIG_MARKER);
             if (scope === 'month') {
-                const currentMonth = new Date().toISOString().slice(0, 7);
+                const currentMonth = fechaLocal().slice(0, 7);
                 txs = txs.filter(t => monthKeyOf(t) === currentMonth);
             }
             txs.sort((a, b) => (a.d || '').localeCompare(b.d || ''));
@@ -5228,8 +5282,8 @@
             const url = URL.createObjectURL(blob);
 
             const filename = scope === 'month'
-                ? `finanzas_${new Date().toISOString().slice(0, 7)}.csv`
-                : `finanzas_historico_${new Date().toISOString().slice(0, 10)}.csv`;
+                ? `finanzas_${fechaLocal().slice(0, 7)}.csv`
+                : `finanzas_historico_${fechaLocal()}.csv`;
             const a = document.createElement('a');
             a.href = url;
             a.download = filename;

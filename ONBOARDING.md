@@ -97,7 +97,7 @@ Lo primero es siempre **⚙️ → 🩺 Probar conexión**. El resultado se copi
 | Lectura ❌ «respuesta ilegible» | La URL guardada no llega a tu puente | Repetir el paso 9 de la parte 1 con esa URL |
 | El primer gasto no aparece en la app | La planilla no tiene los títulos en la fila 1 | Correr `instalar` (parte 1, paso 4) |
 | Movimientos «sin subir» | No hay señal, o el token está mal | Nada se pierde: suben solos cuando se arregla |
-| «No se pudo subir» | En Android con ahorro de batería, el teléfono se bloqueó o la pantalla se apagó justo después de cargar | Abrí la app y tocá 🔄. **No lo cargues de nuevo:** puede que ya esté en la planilla, y 🔄 no lo duplica |
+| «No se pudo subir» | En Android con ahorro de batería, el teléfono se bloqueó o la pantalla se apagó justo después de cargar | Se vuelve a intentar solo cuando abrís la app; si el aviso sigue, tocá 🔄. **No lo cargues de nuevo:** puede que ya esté en la planilla, y reintentar no lo duplica |
 | El 🩺 da ❌ en lectura y escritura | La pantalla se apagó durante la prueba | Repetila con la pantalla prendida |
 | El ícono del iPhone está vacío y Safari no | Son dos copias separadas | Configurar adentro del ícono (parte 3) |
 
