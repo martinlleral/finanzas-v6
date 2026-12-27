@@ -48,6 +48,7 @@ async function probarMomento(browser, file, m) {
   page.on('pageerror', e => errores.push('pageerror: ' + e.message));
   // El reloj queda fijo en ese instante; los timers siguen andando.
   await page.clock.setFixedTime(new Date(m.hora));
+  await page.addInitScript(() => sessionStorage.setItem('FINANZAS_DEMO_VISTA', '1'));  // el aviso de la demo lo prueba demo-test.js
   await page.goto(file, { waitUntil: 'networkidle' });
   await page.waitForTimeout(400);
 

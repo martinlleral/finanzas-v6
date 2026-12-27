@@ -88,6 +88,7 @@ node tools/smoke-test.js index.html         # flujo end-to-end + calibración ti
 node tools/torta-test.js index.html         # colores de las tortas — 38/38
 node tools/avisos-test.js index.html        # avisos del hogar en impersonal — 4/4
 node tools/fecha-test.js index.html         # la fecha de un gasto, en hora del teléfono — 3/3
+node tools/demo-test.js index.html          # la demo se anuncia y la desconexión no pierde gastos — 14/14
 ```
 
 - **`sync-test.js`** cubre los caminos donde un bug **no se ve**: la transacción se escribe dos veces o desaparece en silencio. Mockea el servidor y verifica el estado real de la cola, el buffer optimista y los POST. Contra el código previo a la v3 pasaban **1 de los 5 primeros** (el primero falla con `filasEnSheet: esperaba 1, hubo 2`, que es el bug reproducido). Los casos D11 simulan un Android con ahorro de batería y el teléfono bloqueado: se agotan los 8 reintentos y, al volver a la app (`visibilitychange`) o al abrirla de cero, el movimiento se sube solo, sin duplicar aunque el primer envío hubiera llegado; un rechazo no se reenvía y un fallido que se borró no vuelve. Contra `694640f` pasa **6 de 9**.
@@ -102,7 +103,9 @@ node tools/fecha-test.js index.html         # la fecha de un gasto, en hora del 
 
 - **`avisos-test.js`** mira que los avisos del hogar hablen en impersonal («se gastó», «el patrimonio del hogar»). En un hogar de dos, «gastaste… Aflojá un toque» le llega a quien tenga el teléfono por un gasto que pudo hacer la otra persona. Dos mitades: todos los textos de `_computeInsightsInner` salvo los del negocio (que le hablan a quien lo lleva), y tres escenarios con fecha fija que disparan los avisos con verbo, con un chequeo de **qué** avisos aparecieron para que el léxico no pase solo. Contra `22baddd` pasa **0 de 4**; con los avisos apagados (un mutante), los tres escenarios fallan por cobertura.
 
-**Correr los diez antes de tocar el motor de sync, la auth, el diagnóstico, los módulos, los avisos, las fechas o el CSS de layout.** Ojo: `smoke-test.js` y `layout-harness.js` regeneran `shot-375-home.png`; si no cambió nada visual, descartarlo con `git checkout -- shot-375-home.png`.
+- **`demo-test.js`** cubre lo que pasa sin la dirección de la planilla: la demo se anuncia al abrir, un teléfono que estuvo conectado dice que perdió la conexión (`SE_DESCONECTO`), ⚙️ pregunta antes de desconectar, lo cargado en la demo se ofrece subir al reconectar (`_ofrecerHuerfanos`; antes se veía como cargado y no subía nunca) y la demo no nombra al negocio real. Contra `07731e8` pasa **2 de 14** (los dos controles). Los demás tests que abren la demo marcan `FINANZAS_DEMO_VISTA` para saltear el aviso.
+
+**Correr los once antes de tocar el motor de sync, la auth, el diagnóstico, los módulos, los avisos, las fechas o el CSS de layout.** Ojo: `smoke-test.js` y `layout-harness.js` regeneran `shot-375-home.png`; si no cambió nada visual, descartarlo con `git checkout -- shot-375-home.png`.
 
 ## Seguridad: el token
 

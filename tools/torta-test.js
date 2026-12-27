@@ -29,6 +29,7 @@ const archivo = path.resolve(process.argv[2] || 'index.html');
   const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
   const errores = [];
   page.on('pageerror', e => errores.push(e.message));
+  await page.addInitScript(() => sessionStorage.setItem('FINANZAS_DEMO_VISTA', '1'));  // el aviso de la demo lo prueba demo-test.js
   await page.goto('file://' + archivo);
   await page.waitForTimeout(800);
 

@@ -23,7 +23,7 @@ Lo que vas a hacer es crear la planilla, pegarle el puente y decirle a la app d�
 
 Abrí <https://martinlleral.github.io/finanzas-v6>. Sin configurar nada arranca en
 modo demo, con datos inventados. Sirve para ver si te gusta. Lo que cargues en
-demo no se guarda.
+demo no va a ninguna planilla.
 
 ---
 
@@ -72,7 +72,7 @@ Después, en **⚙️**, ponele un nombre al teléfono (por ejemplo, el tuyo) y 
 
 1. Abrí <https://martinlleral.github.io/finanzas-v6> en Safari.
 2. *Compartir → Agregar a inicio.*
-3. Abrí la app **desde el ícono**. Va a estar en modo demo.
+3. Abrí la app **desde el ícono**. Va a avisar que es una demo: tocá «Ver la demo».
 4. Adentro del ícono: **⚙️ → Cambiar URL**, y pegá primero la URL y después el token. Para tenerlos en el teléfono, mandátelos a vos misma por un chat o una nota.
 5. Tocá **🩺 Probar conexión** y confirmá las tres ✅.
 
@@ -99,6 +99,8 @@ Lo primero es siempre **⚙️ → 🩺 Probar conexión**. El resultado se copi
 | Movimientos «sin subir» | No hay señal, o el token está mal | Nada se pierde: suben solos cuando se arregla |
 | «No se pudo subir» | En Android con ahorro de batería, el teléfono se bloqueó o la pantalla se apagó justo después de cargar | Se vuelve a intentar solo cuando abrís la app; si el aviso sigue, tocá 🔄. **No lo cargues de nuevo:** puede que ya esté en la planilla, y reintentar no lo duplica |
 | El 🩺 da ❌ en lectura y escritura | La pantalla se apagó durante la prueba | Repetila con la pantalla prendida |
+| «Esto es una demo» o «Se perdió la conexión con tu planilla», y ya la usabas | Ese dispositivo perdió la dirección de tu planilla. Los gastos que muestra son inventados; los tuyos siguen en la planilla | No cargues nada ahí. Volvé a conectarlo con el QR (parte 4) y ponele otra vez su nombre en ⚙️ si cambió |
+| «Hay movimientos que nunca subieron» | Se cargaron mientras el dispositivo estaba desconectado | Si son gastos de verdad, «Subirlos». Si ya los volviste a cargar, van a quedar dos veces: borrá uno desde la app |
 | El ícono del iPhone está vacío y Safari no | Son dos copias separadas | Configurar adentro del ícono (parte 3) |
 
 ## Cuidar la llave

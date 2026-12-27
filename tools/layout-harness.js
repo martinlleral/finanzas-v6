@@ -117,6 +117,7 @@ const CERRAR_MODALES = () => {
       reducedMotion: 'reduce',   // la app respeta prefers-reduced-motion: mata la transicion de slide
     });
     const page = await ctx.newPage();
+    await page.addInitScript(() => sessionStorage.setItem('FINANZAS_DEMO_VISTA', '1'));  // el aviso de la demo lo prueba demo-test.js
     await page.goto(file, { waitUntil: 'networkidle' });
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(400);
