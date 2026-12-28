@@ -415,7 +415,7 @@ const srv = http.createServer((q, r) => {
   await Promise.all(Array.from({ length: 6 }, async () => {
     while (i < lista.length) {
       const k = i++;
-      try { res[k] = (await conTope(lista[k][1]())).filter(([ok]) => !ok).map(([, m]) => m); }
+      try { res[k] = (await pw.siSeCierra(lista[k][0], () => conTope(lista[k][1]()))).filter(([ok]) => !ok).map(([, m]) => m); }
       catch (e) { res[k] = ['se cortó: ' + e.message.split('\n')[0]]; }
     }
   }));

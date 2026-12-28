@@ -227,10 +227,10 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
   const res = new Array(CASOS.length); let i = 0;
   await Promise.all(Array.from({ length: 5 }, async () => {
     while (i < CASOS.length) {
-      const k = i++; const x = await sitio();
-      try { res[k] = (await conTope(CASOS[k][1](x))).filter(([ok]) => !ok).map(([, m]) => m); }
+      const k = i++;
+      const intento = async () => { const x = await sitio(); try { return await conTope(CASOS[k][1](x)); } finally { await x.cerrar().catch(() => {}); } };
+      try { res[k] = (await pw.siSeCierra(CASOS[k][0], intento)).filter(([ok]) => !ok).map(([, m]) => m); }
       catch (e) { res[k] = ['se cortó: ' + e.message.split('\n')[0]]; }
-      await x.cerrar().catch(() => {});
     }
   }));
   await browser.close();

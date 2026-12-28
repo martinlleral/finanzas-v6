@@ -48,3 +48,13 @@ pw.servir = async (archivo) => {
   srv.unref();   // que no mantenga vivo el proceso
   return `http://127.0.0.1:${srv.address().port}/${encodeURIComponent(path.basename(archivo))}`;
 };
+
+// El WebKit de Linux a veces se cierra solo (2 de 18 corridas en GitHub). Eso, y
+// nada más, se intenta otra vez, y se dice. Una comprobación que falla no.
+pw.siSeCierra = async (nombre, caso) => {
+  try { return await caso(); } catch (e) {
+    if (!/has been closed|crashed/i.test(e.message)) throw e;
+    console.log(`↻ el navegador se cerró solo, segundo intento: ${nombre}`);
+    return caso();
+  }
+};
