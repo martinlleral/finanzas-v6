@@ -21,7 +21,7 @@ Aplicación web de finanzas personales para registrar ingresos y egresos, con si
 - Sin package.json — todo vanilla, sin build step
 
 ## Deploy
-- Cliente: GitHub Pages via GitHub Actions → https://martinlleral.github.io/finanzas-v6
+- Cliente: GitHub Pages via GitHub Actions → https://martinlleral.github.io/finanzas-v6. **Se publica al pushear `main`, solo si pasan todas las suites en GitHub.** En una rama `calidad-*` corren las suites y no se publica. El sitio lleva solo `index.html`, `sw.js`, `manifest.webmanifest` y `lib/`: un archivo nuevo que la app use hay que sumarlo en `deploy.yml`.
 - Instancia nueva (otra persona, su propia planilla): `ONBOARDING.md`.
 - Qué backend está publicado: `curl -sL "<API_URL>?action=ping"` devuelve la versión (desde el backend v8; uno anterior contesta `{"error":"Unauthorized"}`).
 - Backend: manual. Desplegar **el servidor primero**; ambas direcciones son compatibles (servidor v3 + cliente v2 funciona; cliente v3 + servidor v2 funciona degradado sin dedupe).
@@ -53,6 +53,9 @@ A Fecha | B Tipo | C Categoría | D Subcategoría | E Monto | F Descripción | G
 - El sheet lo escribe **también** `cierre.py --cargar-finanzas` del skill `/cierremdp` (gspread + service account, filas de 7 columnas). No romper ese contrato.
 
 ## Convenciones aprendidas (no romper)
+- **La app abre sin señal** (`sw.js`): la página se pide a la red y, si no contesta en 2,5 s, sale la copia guardada; `lib/` se guarda una vez, por eso cada archivo lleva su versión en el nombre. **Si cambia la lista de `lib/`, actualizar `ARCHIVOS` y subir el número de `CACHE`.** El service worker nunca toca los pedidos a la planilla ni guarda el link con el token.
+- **El manifiesto no se ofrece en iPhone**: ahí el ícono conserva el link con el que se agregó, y con manifiesto arrancaría sin él, en la demo.
+- **Cero servidores ajenos**: ni letra, ni gráficos, ni sonido. `pwa-test.js` lo vigila.
 - **Primero la cola, después la pantalla.** En `submitFinal`, `enqueueSync` va antes de dibujar, guardar el caché o festejar: si algo de eso falla, el gasto ya está a salvo. Editar y borrar son al revés que antes: la pantalla cambia **cuando la planilla confirmó**, y si no confirmó se dice (`updateTxFromSheet`, `deleteTxFromSheet`).
 - **Una lectura vieja no se aplica.** Todo lo que cambia la planilla desde la app pasa por `_cambiando()` o suma a `_cambios`; `fetchSync` descarta lo que se leyó antes de ese cambio.
 - **Lo pendiente es de su planilla.** Cambiar de planilla va siempre por `_cambiarPlanilla()`, que guarda aparte la cola de la anterior. Un link con otra planilla pregunta antes. Una página que quedó abierta con la planilla anterior (`_otraPlanilla()`) no escribe ni manda nada: se recarga.
@@ -82,7 +85,7 @@ Eso refresca la pestaña **`Auditoría`** del spreadsheet: las 5 advertencias pa
 
 Es seguro para el uso diario: escribe solo en esa pestaña, tiene un assert de que el destino no es `Movimientos`, verifica después que la hoja de datos no cambió, y la app nunca la lee (`getSheet()` busca `Movimientos` por nombre).
 
-## Tests (requieren `npm i -g playwright`)
+## Tests (requieren `npm i -g playwright && playwright install chromium webkit`)
 
 **`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. De a una:
 
@@ -99,6 +102,7 @@ node tools/avisos-test.js index.html        # avisos del hogar en impersonal —
 node tools/fecha-test.js index.html         # la fecha de un gasto, en hora del teléfono — 3/3
 node tools/demo-test.js index.html          # la demo se anuncia y la desconexión no pierde gastos — 14/14
 node tools/confianza-test.js index.html     # lo que la app dice es cierto, y lo cargado llega — 35/35 (y con `--webkit`)
+node tools/pwa-test.js index.html           # abre sin señal, se instala y se actualiza sola — 12/12
 ```
 
 - **`sync-test.js`** cubre los caminos donde un bug **no se ve**: la transacción se escribe dos veces o desaparece en silencio. Mockea el servidor y verifica el estado real de la cola, el buffer optimista y los POST. Contra el código previo a la v3 pasaban **1 de los 5 primeros** (el primero falla con `filasEnSheet: esperaba 1, hubo 2`, que es el bug reproducido). Los casos D11 simulan un Android con ahorro de batería y el teléfono bloqueado: se agotan los 8 reintentos y, al volver a la app (`visibilitychange`) o al abrirla de cero, el movimiento se sube solo, sin duplicar aunque el primer envío hubiera llegado; un rechazo no se reenvía y un fallido que se borró no vuelve. Contra `694640f` pasa **6 de 9**.

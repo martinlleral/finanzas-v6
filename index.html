@@ -5,6 +5,21 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Finanzas Emprendimiento/Hogar</title>
+    <meta name="theme-color" content="#e0e5ec">
+    <link rel="icon" href="lib/icono-32.png" sizes="32x32">
+    <link rel="apple-touch-icon" href="lib/icono-180.png">
+    <script>
+        // El manifiesto deja instalar la app en Android y en la computadora. En
+        // iPhone no va: ahí el ícono guarda el link con el que se agregó, y con
+        // un manifiesto arrancaría sin él, desconectado.
+        if (!/iPhone|iPad|iPod/.test(navigator.userAgent)) {
+            document.head.insertAdjacentHTML('beforeend', '<link rel="manifest" href="manifest.webmanifest">');
+        }
+        // Abrir sin señal: ver sw.js. Desde un archivo local no hay service worker.
+        if ('serviceWorker' in navigator && /^http/.test(location.protocol)) {
+            navigator.serviceWorker.register('sw.js').catch(e => console.warn('Sin copia para abrir sin señal:', e));
+        }
+    </script>
     <!-- Los archivos de terceros los sirve la propia app: ver lib/README.md -->
     <script src="lib/confetti-1.6.0.js"></script>
     <script src="lib/chart-4.6.4.js"></script>
@@ -749,7 +764,6 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <div id="demoBadge" class="demo-badge" style="display:none;" role="status">DEMO — datos ficticios</div>
     <button id="estadoLectura" class="estado-lectura" type="button" onclick="forceRefresh()" hidden></button>
-    <audio id="sfx-success" src="https://assets.mixkit.co/active_storage/sfx/2000/2000-preview.mp3"></audio>
 
     <!-- 1. HOME VIEW -->
     <div id="homeView" class="app-view active">
@@ -1339,7 +1353,7 @@
            de iOS cachean fuerte, así que un dispositivo puede quedar semanas en
            una versión vieja mientras otro ya tiene la nueva, y el síntoma es el
            mismo. Bumpearla en cada deploy que toque el motor de sync. */
-        const APP_VERSION = 'v7.11';
+        const APP_VERSION = 'v7.12';
 
         /* Identidad del ALMACENAMIENTO, no del teléfono.
          *
@@ -3060,6 +3074,7 @@
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState !== 'visible') return;
             if (_otraPlanilla()) { _recargar(); return; }
+            if (_renovarSiQuedoVieja()) return;
             _reanudarSync(); _releerSiHaceFalta();
         });
         // Cargas hechas en el subte o sin señal: se mandan solas apenas vuelve
@@ -3242,6 +3257,19 @@
                 + (a ? `Esto es lo que había ${cuando} a las ${dos(d.getHours())}:${dos(d.getMinutes())}. ` : '')
                 + 'Tocá para reintentar.';
             header.after(el);
+        }
+        /* Una app instalada puede quedar abierta días, y así nunca toma una
+         * versión nueva. Al volver después de unas horas se recarga sola, si
+         * está en el inicio y sin nada a medio cargar. Solo con la copia local
+         * lista: sin ella y sin señal, recargar la cerraría. */
+        const RENOVAR_MS = 6 * 60 * 60 * 1000;
+        let _abiertaDesde = Date.now();
+        function _renovarSiQuedoVieja() {
+            const quieta = _profundidad() === 0 && !inputVal && !PENDING_SYNC && !_cambiosEnVuelo;
+            const conCopia = navigator.serviceWorker && navigator.serviceWorker.controller;
+            if (!conCopia || !quieta || Date.now() - _abiertaDesde < RENOVAR_MS) return false;
+            _recargar();
+            return true;
         }
         // Al volver a la app: lo que otra persona cargó mientras tanto.
         function _releerSiHaceFalta() {
@@ -4722,11 +4750,30 @@
 
         function showLoader() { document.getElementById('loader').style.display = 'flex'; }
         function hideLoader() { document.getElementById('loader').style.display = 'none'; }
+        // Dos notas cortas, hechas acá: el sonido venía de un servidor ajeno.
+        let _audio = null;
+        function _campanita() {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) return;
+            _audio = _audio || new AC();
+            _audio.resume();
+            [[880, 0], [1318.5, 0.11]].forEach(([hz, en]) => {
+                const t = _audio.currentTime + en;
+                const nota = _audio.createOscillator(), vol = _audio.createGain();
+                nota.frequency.value = hz;
+                vol.gain.setValueAtTime(0.0001, t);
+                vol.gain.exponentialRampToValueAtTime(0.12, t + 0.015);
+                vol.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+                nota.connect(vol).connect(_audio.destination);
+                nota.start(t); nota.stop(t + 0.6);
+            });
+        }
+
         function successEffects() {
             const t = document.getElementById('toast'); t.innerText = QUOTES[Math.floor(Math.random() * QUOTES.length)];
             t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 4000);
             try {
-                document.getElementById('sfx-success').play().catch(e => { });
+                _campanita();
                 confetti({ particleCount: 100, spread: 70, origin: { y: 0.6 } });
             } catch (e) { console.warn('Sin festejo:', e); }
         }

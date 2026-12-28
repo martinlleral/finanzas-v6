@@ -10,6 +10,7 @@ estos archivos un gasto se veía cargado y no subía.
 | `confetti-1.6.0.js` | `canvas-confetti@1.6.0` (`dist/confetti.browser.js`) | ISC, `LICENSE-confetti` |
 | `qrcode-1.4.4.js` | `qrcode-generator@1.4.4` (`qrcode.js`) | MIT, en la cabecera del archivo |
 | `outfit-*.woff2` | `@fontsource/outfit@6.0.0` | OFL 1.1, `LICENSE-outfit` |
+| `icono-*.png` | propios | — |
 
 Se bajaron del registro de npm con el sha512 verificado. Para actualizar uno, el
 archivo nuevo va con su versión en el nombre (así el teléfono no usa el viejo) y

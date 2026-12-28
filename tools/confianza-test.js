@@ -22,6 +22,8 @@ const http = require('http'), fs = require('fs'), path = require('path');
 const ARCHIVO = path.resolve(process.argv[2] || 'index.html');
 const API = 'https://script.google.com/macros/s/PROPIA/exec', OTRA = 'https://script.google.com/macros/s/OTRA/exec';
 const espera = ms => new Promise(r => setTimeout(r, ms));
+// Una app colgada es una falla, no una espera infinita.
+const conTope = p => Promise.race([p, espera(25000).then(() => { throw new Error('no terminó en 25 s'); })]);
 const FILA = { d: '2026-12-20', t: 'Egreso', c: 'Salud', s: 'Farmacia', a: 5000, desc: 'prueba', p: '', u: 'tx_a' };
 const PENDIENTE = { _uid: 'tx_v', d: '2026-12-20', t: 'Egreso', c: 'Salud', s: 'Farmacia', a: 100, desc: 'de la propia', p: '' };
 
@@ -47,7 +49,8 @@ const srv = http.createServer((q, r) => {
   // Cada caso tiene su planilla, que vive fuera de la página y sobrevive a recargas.
   async function abrir({ filas = [], ls = {}, api = true, ruta = '', bloquear = null, ancho = 375, desdeAfuera = false } = {}) {
     const ctx = await browser.newContext({ viewport: { width: ancho, height: 740 }, locale: 'es-AR',
-      timezoneId: 'America/Argentina/Buenos_Aires', hasTouch: true });
+      timezoneId: 'America/Argentina/Buenos_Aires', hasTouch: true,
+      serviceWorkers: 'block' });   // lo prueba pwa-test.js; en WebKit, con uno activo, Playwright no intercepta
     const s = { filas: { [API]: filas.map(f => ({ ...f })), [OTRA]: [] }, posts: [], lecturaMs: 0, envioMs: 0,
       sinEnvio: false, sinLectura: false };
     await ctx.route('https://script.google.com/**', async route => {
@@ -398,7 +401,7 @@ const srv = http.createServer((q, r) => {
   await Promise.all(Array.from({ length: 6 }, async () => {
     while (i < lista.length) {
       const k = i++;
-      try { res[k] = (await lista[k][1]()).filter(([ok]) => !ok).map(([, m]) => m); }
+      try { res[k] = (await conTope(lista[k][1]())).filter(([ok]) => !ok).map(([, m]) => m); }
       catch (e) { res[k] = ['se cortó: ' + e.message.split('\n')[0]]; }
     }
   }));
