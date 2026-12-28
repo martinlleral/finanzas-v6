@@ -93,6 +93,8 @@ const srv = http.createServer((q, r) => {
     page.errores = []; page.on('pageerror', e => page.errores.push(e.message));
     if (desdeAfuera) await page.goto('about:blank');
     await page.goto(BASE + ruta); await espera(500);
+    // La primera lectura tiene que haber terminado: si llega después, pisa lo que el caso prepara.
+    if (api) await page.waitForFunction(() => localStorage.FINANZAS_LEIDA_A, null, { timeout: 1000 * LENTO }).catch(() => {});
     return { ctx, page, s };
   }
   const toast = p => p.evaluate(() => document.getElementById('toast').innerText);
@@ -100,7 +102,12 @@ const srv = http.createServer((q, r) => {
   const dialogo = p => p.evaluate(() => document.getElementById('uiDialogModal').classList.contains('open')
     ? document.getElementById('uiDialogTitle').textContent + '\n' + document.getElementById('uiDialogMessage').textContent : '');
   const tocar = async (p, t) => { await p.locator('#uiDialogActions button', { hasText: t }).first().click(); await espera(350); };
-  const atras = async p => { await p.goBack({ waitUntil: 'commit', timeout: 1500 }).catch(() => {}); await espera(300); };
+  // Atrás, y hasta que la app acomodó el historial (o se salió de ella).
+  const atras = async p => {
+    await p.goBack({ waitUntil: 'commit', timeout: 1500 * LENTO }).catch(() => {}); await espera(300);
+    await p.waitForFunction(() => typeof _profundidad !== 'function' || (!_ajuste && !_viajando && _profundidad() === ((history.state && history.state.prof) || 0)),
+      null, { timeout: 1500 * LENTO }).catch(() => {});
+  };
   // Como una persona: monto, Egreso, categoría, subcategoría.
   const hastaConfirmar = async p => {
     for (const n of '1250') await p.click(`.num-key:text-is("${n}")`);

@@ -2,7 +2,7 @@
 # Todas las suites, en paralelo. Salida 0 solo si pasan todas.
 #   tools/todos.sh            contra este repo
 #   tools/todos.sh torta      solo las que contengan «torta»
-#   A_LA_VEZ=2 tools/todos.sh de a dos: con 4 núcleos, todas juntas dejan a
+#   A_LA_VEZ=1 tools/todos.sh de a una: con 4 núcleos, todas juntas dejan a
 #                             WebKit sin dibujar y fallan pruebas sanas
 cd "$(dirname "$0")/.." || exit 2
 D=$(mktemp -d)

@@ -64,7 +64,7 @@ demo no va a ninguna planilla.
 
 En la computadora, en **⚙️**, tocá **📱 Configurar otro dispositivo**. Aparece un código QR.
 
-**Android.** Escaneá el QR con la cámara y abrí el link. Se abre la app en Chrome, ya conectada. Para dejarla como ícono, en el menú de Chrome (⋮) elegí *Instalar y crear acceso directo* → **Crear acceso directo** → *Agregar*, y aceptá el cartel del teléfono. No elijas «Instalar»: dice que no se puede. El ícono comparte los datos con Chrome: abrirla desde el ícono o desde Chrome es lo mismo.
+**Android.** Escaneá el QR con la cámara y abrí el link. Se abre la app en Chrome, ya conectada. Para dejarla como ícono, en el menú de Chrome (⋮) elegí *Instalar y crear acceso directo* → **Crear acceso directo** → *Agregar*, y aceptá el cartel del teléfono. Chrome también puede ofrecerte **Instalar**: esa opción es nueva y todavía no la probamos en un teléfono; si la elegís, abrí la app desde el ícono y corré el 🩺. El ícono comparte los datos con Chrome: abrirla desde el ícono o desde Chrome es lo mismo.
 
 Después, en **⚙️**, ponele un nombre al teléfono (por ejemplo, el tuyo) y tocá **🩺 Probar conexión**, con la pantalla prendida hasta que termine.
 

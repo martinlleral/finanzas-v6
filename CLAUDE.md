@@ -87,7 +87,7 @@ Es seguro para el uso diario: escribe solo en esa pestaña, tiene un assert de q
 
 ## Tests (requieren `npm i -g playwright && playwright install chromium webkit`)
 
-**`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. En GitHub corren de a dos y con más espera (`A_LA_VEZ=2`, `LENTO=4`): con 4 núcleos, todas juntas dejan a WebKit sin dibujar y fallan pruebas sanas. De a una:
+**`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. En GitHub corren de a una y con más espera (`A_LA_VEZ=1`, `LENTO=4`): con 4 núcleos, todas juntas dejan a WebKit sin dibujar y fallan pruebas sanas. **Una prueba espera un hecho, no un tiempo fijo**: las que contaban milisegundos fallaban al azar allá. De a una:
 
 ```bash
 node tools/sync-test.js index.html          # motor de sincronización — 15/15

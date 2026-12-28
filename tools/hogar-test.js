@@ -662,7 +662,7 @@ const CASOS = [
     await page.goto(caso.qrDesde ? file + '?api=' + encodeURIComponent(API) + '&token=tok' : file, { waitUntil: 'load' });
     await page.waitForTimeout(600);
     if (caso.qrDesde) {   // desde la v7.11 el link de otra planilla pregunta antes de cambiar
-      await page.locator('#uiDialogActions button', { hasText: 'Cambiar de planilla' }).click({ timeout: 1500 }).catch(() => {});
+      await page.locator('#uiDialogActions button', { hasText: 'Cambiar de planilla' }).click({ timeout: 1500 * (+process.env.LENTO || 1) }).catch(() => {});
       await page.waitForTimeout(700);
     }
     let fallas = [];
