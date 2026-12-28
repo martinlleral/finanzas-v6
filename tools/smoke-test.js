@@ -7,13 +7,13 @@
  *    elegir categoría, confirmar, guardar, y que no explote nada.
  * 3) Verifica el guard anti-doble-tap y las funciones nuevas de config.
  */
-const { chromium } = require('./_playwright');
+const { chromium, servir } = require('./_playwright');
 const path = require('path');
 
 (async () => {
-  const file = 'file://' + path.resolve(process.argv[2]);
+  const file = await servir(path.resolve(process.argv[2]));
   const browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
   const page = await ctx.newPage();
   const errores = [];
   page.on('pageerror', e => errores.push('pageerror: ' + e.message));

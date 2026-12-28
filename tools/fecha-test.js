@@ -25,7 +25,7 @@
  *
  * Contra el código anterior (694640f) pasa 1 de 3: el control del mediodía.
  */
-const { chromium } = require('./_playwright');
+const { chromium, servir } = require('./_playwright');
 const fs = require('fs');
 const path = require('path');
 
@@ -140,7 +140,7 @@ function probarCodigo(file) {
 
 (async () => {
   const ruta = path.resolve(process.argv[2] || 'index.html');
-  const file = 'file://' + ruta;
+  const file = await servir(ruta);
   const browser = await chromium.launch();
   const resultados = [];
   for (const m of MOMENTOS) resultados.push(await probarMomento(browser, file, m));

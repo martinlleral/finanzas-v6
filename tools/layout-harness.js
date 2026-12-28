@@ -4,12 +4,12 @@
  * Sonda A (horizontal): ¿algo se sale del viewport, y QUÉ exactamente?
  * Sonda B (vertical):   ¿la última fila del numpad queda alcanzable?
  *
- * Corre la app en modo demo (API_URL vacía) sobre file://, recorre las vistas
+ * Corre la app en modo demo (API_URL vacía) por http, recorre las vistas
  * y modales en 7 viewports, con el peor caso de datos inyectado.
  *
  * Uso: node tools/layout-harness.js <ruta-index.html> [etiqueta] > resultado.json
  */
-const { chromium } = require('./_playwright');
+const { chromium, servir } = require('./_playwright');
 const path = require('path');
 
 const VIEWPORTS = [
@@ -112,7 +112,7 @@ const quieta = page => page.evaluate(async () => {
 });
 
 (async () => {
-  const file = 'file://' + path.resolve(process.argv[2]);
+  const file = await servir(path.resolve(process.argv[2]));
   const etiqueta = process.argv[3] || 'sin-etiqueta';
   const browser = await chromium.launch();
   const resultados = [];

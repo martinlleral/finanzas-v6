@@ -19,7 +19,7 @@
  * caso 1 en los tres esquemas: Salud = Familia en el de un hogar nuevo,
  * Servicios = Salud = Indumentaria en el demo.
  */
-const { chromium } = require('./_playwright');
+const { chromium, servir } = require('./_playwright');
 const path = require('path');
 
 const archivo = path.resolve(process.argv[2] || 'index.html');
@@ -30,7 +30,7 @@ const archivo = path.resolve(process.argv[2] || 'index.html');
   const errores = [];
   page.on('pageerror', e => errores.push(e.message));
   await page.addInitScript(() => sessionStorage.setItem('FINANZAS_DEMO_VISTA', '1'));  // el aviso de la demo lo prueba demo-test.js
-  await page.goto('file://' + archivo);
+  await page.goto(await servir(archivo));
   await page.waitForTimeout(800);
 
   const r = await page.evaluate(() => {

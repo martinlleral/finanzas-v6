@@ -29,3 +29,22 @@ if (LENTO > 1) for (const motor of [pw.chromium, pw.webkit]) {
     return b;
   };
 }
+
+// La app se prueba por http, como se usa. Con file://, Chromium a veces pierde
+// localStorage al recargar (28/12/2026, en GitHub: 91 de 960; por http, 0 de 960).
+// Sin sw.js: al service worker lo prueba pwa-test.js con su propio sitio.
+pw.servir = async (archivo) => {
+  const fs = require('fs'), raiz = path.dirname(path.resolve(archivo));
+  const tipos = { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
+  const srv = require('http').createServer((q, r) => {
+    const f = path.join(raiz, path.normalize(decodeURIComponent(q.url.split('?')[0])));
+    if (f.endsWith('/sw.js')) { r.statusCode = 404; return r.end(); }
+    fs.readFile(f, (e, d) => {
+      if (e) { r.statusCode = 404; return r.end(); }
+      r.setHeader('content-type', tipos[path.extname(f)] || 'application/octet-stream'); r.end(d);
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  srv.unref();   // que no mantenga vivo el proceso
+  return `http://127.0.0.1:${srv.address().port}/${encodeURIComponent(path.basename(archivo))}`;
+};

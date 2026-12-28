@@ -17,7 +17,7 @@
  * action, Content-Type) se mira en el caso base desde la revisión adversarial
  * de la fase 1.
  */
-const { chromium } = require('./_playwright');
+const { chromium, servir } = require('./_playwright');
 const path = require('path');
 
 const ID = 'AKfycbxSECRETOSECRETOSECRETOSECRETOSECRETO';
@@ -144,7 +144,7 @@ const CASOS = [
 ];
 
 (async () => {
-  const file = 'file://' + path.resolve(process.argv[2] || 'index.html');
+  const file = await servir(path.resolve(process.argv[2] || 'index.html'));
   const browser = await chromium.launch();
   let fallaron = 0;
   for (const caso of CASOS) {

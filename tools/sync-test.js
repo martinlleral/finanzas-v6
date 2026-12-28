@@ -35,7 +35,7 @@
  * El de «los pedidos de siempre» se sumó después de la revisión adversarial de
  * la fase 1: ningún caso miraba el token, la URL de lectura ni el Content-Type.
  */
-const { chromium } = require('./_playwright');
+const { chromium, servir } = require('./_playwright');
 const path = require('path');
 
 // Prepara la página: API configurada + fetch mockeado
@@ -416,7 +416,7 @@ const CASOS = [
 ];
 
 (async () => {
-  const file = 'file://' + path.resolve(process.argv[2] || 'index.html');
+  const file = await servir(path.resolve(process.argv[2] || 'index.html'));
   const browser = await chromium.launch();
   const resultados = [];
 

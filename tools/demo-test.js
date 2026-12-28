@@ -15,7 +15,7 @@
  *
  * Contra el código anterior (07731e8) pasan 2 de 14: los dos controles.
  */
-const { chromium } = require('./_playwright');
+const { chromium, servir } = require('./_playwright');
 const path = require('path');
 
 const API = 'https://script.google.com/macros/s/PLANILLA/exec';
@@ -234,7 +234,7 @@ const CASOS = [
 ];
 
 (async () => {
-  const file = 'file://' + path.resolve(process.argv[2] || 'index.html');
+  const file = await servir(path.resolve(process.argv[2] || 'index.html'));
   const browser = await chromium.launch();
   const res = new Array(CASOS.length);
   let i = 0;

@@ -21,7 +21,7 @@
 // El caso «Config guardada para ESTA planilla y la primera lectura falla» es de la
 // fase 1 del conector (06/12/2026): si la clave del caché deja de ser la URL del
 // script, ningún otro caso lo nota. Pasa contra 07731e8 y falla contra ese mutante.
-const { chromium } = require('./_playwright');
+const { chromium, servir } = require('./_playwright');
 const path = require('path');
 
 const API = 'https://script.google.com/macros/s/AKfycbxPRUEBA/exec';
@@ -611,7 +611,7 @@ const CASOS = [
 ];
 
 (async () => {
-  const file = 'file://' + path.resolve(process.argv[2] || 'index.html');
+  const file = await servir(path.resolve(process.argv[2] || 'index.html'));
   const browser = await chromium.launch();
   let fallaron = 0;
   for (const caso of CASOS) {

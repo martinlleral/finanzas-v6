@@ -25,7 +25,7 @@
  * y con los avisos apagados (un mutante que devuelve la lista vacía) fallan los
  * tres escenarios por cobertura: es la mitad que hace que el léxico pueda fallar.
  */
-const { chromium } = require('./_playwright');
+const { chromium, servir } = require('./_playwright');
 const fs = require('fs');
 const path = require('path');
 
@@ -165,7 +165,7 @@ async function correrEscenario(browser, file, esc) {
 
 (async () => {
   const arch = path.resolve(process.argv[2] || 'index.html');
-  const file = 'file://' + arch;
+  const file = await servir(arch);
   let fallaron = 0, total = 0;
   const reportar = (nombre, porque, fallas) => {
     total++;

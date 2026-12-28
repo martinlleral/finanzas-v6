@@ -87,7 +87,7 @@ Es seguro para el uso diario: escribe solo en esa pestaña, tiene un assert de q
 
 ## Tests (requieren `npm i -g playwright && playwright install chromium webkit`)
 
-**`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. En GitHub corren de a una y con más espera (`A_LA_VEZ=1`, `LENTO=4`): con 4 núcleos, todas juntas dejan a WebKit sin dibujar y fallan pruebas sanas. **Una prueba espera un hecho antes que un tiempo fijo**: las que contaban milisegundos fallaban al azar allá. Para reproducir esa lentitud en una Mac: `LENTO=4 A_LA_VEZ=3 taskpolicy -c background tools/todos.sh`. De a una:
+**`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. En GitHub corren de a una y con más espera (`A_LA_VEZ=1`, `LENTO=4`): con 4 núcleos, todas juntas dejan a WebKit sin dibujar y fallan pruebas sanas. **Las suites abren la app por http** (`servir()` en `tools/_playwright.js`), nunca con `file://`: ahí Chromium a veces pierde `localStorage` al recargar. **Una prueba espera un hecho antes que un tiempo fijo**: las que contaban milisegundos fallaban al azar allá. Para reproducir esa lentitud en una Mac: `LENTO=4 A_LA_VEZ=3 taskpolicy -c background tools/todos.sh`. De a una:
 
 ```bash
 node tools/sync-test.js index.html          # motor de sincronización — 15/15
