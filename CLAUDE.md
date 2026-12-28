@@ -53,7 +53,7 @@ A Fecha | B Tipo | C Categoría | D Subcategoría | E Monto | F Descripción | G
 - El sheet lo escribe **también** `cierre.py --cargar-finanzas` del skill `/cierremdp` (gspread + service account, filas de 7 columnas). No romper ese contrato.
 
 ## Convenciones aprendidas (no romper)
-- **La app abre sin señal** (`sw.js`): la página se pide a la red y, si no contesta en 2,5 s, sale la copia guardada; `lib/` se guarda una vez, por eso cada archivo lleva su versión en el nombre. **Si cambia la lista de `lib/`, actualizar `ARCHIVOS` y subir el número de `CACHE`.** El service worker nunca toca los pedidos a la planilla ni guarda el link con el token.
+- **La app abre sin señal** (`sw.js`): la página se pide a la red y, si no contesta en 2,5 s, sale la copia guardada; `lib/` se guarda una vez, por eso cada archivo lleva su versión en el nombre. **Si cambia la lista de `lib/`, actualizar `ARCHIVOS` y subir el número de `CACHE`.** El service worker nunca toca los pedidos a la planilla ni guarda el link con el token. **Una página se entrega y se guarda solo si llegó entera** (hasta `</html>`): con media página, la app se ve y no responde.
 - **El manifiesto no se ofrece en iPhone**: ahí el ícono conserva el link con el que se agregó, y con manifiesto arrancaría sin él, en la demo.
 - **Cero servidores ajenos**: ni letra, ni gráficos, ni sonido. `pwa-test.js` lo vigila.
 - **Primero la cola, después la pantalla.** En `submitFinal`, `enqueueSync` va antes de dibujar, guardar el caché o festejar: si algo de eso falla, el gasto ya está a salvo. Editar y borrar son al revés que antes: la pantalla cambia **cuando la planilla confirmó**, y si no confirmó se dice (`updateTxFromSheet`, `deleteTxFromSheet`).
@@ -87,7 +87,7 @@ Es seguro para el uso diario: escribe solo en esa pestaña, tiene un assert de q
 
 ## Tests (requieren `npm i -g playwright && playwright install chromium webkit`)
 
-**`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. De a una:
+**`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. En GitHub corren de a dos y con más espera (`A_LA_VEZ=2`, `LENTO=4`): con 4 núcleos, todas juntas dejan a WebKit sin dibujar y fallan pruebas sanas. De a una:
 
 ```bash
 node tools/sync-test.js index.html          # motor de sincronización — 15/15
@@ -102,7 +102,7 @@ node tools/avisos-test.js index.html        # avisos del hogar en impersonal —
 node tools/fecha-test.js index.html         # la fecha de un gasto, en hora del teléfono — 3/3
 node tools/demo-test.js index.html          # la demo se anuncia y la desconexión no pierde gastos — 14/14
 node tools/confianza-test.js index.html     # lo que la app dice es cierto, y lo cargado llega — 35/35 (y con `--webkit`)
-node tools/pwa-test.js index.html           # abre sin señal, se instala y se actualiza sola — 12/12
+node tools/pwa-test.js index.html           # abre sin señal, se instala y se actualiza sola — 17/17
 ```
 
 - **`sync-test.js`** cubre los caminos donde un bug **no se ve**: la transacción se escribe dos veces o desaparece en silencio. Mockea el servidor y verifica el estado real de la cola, el buffer optimista y los POST. Contra el código previo a la v3 pasaban **1 de los 5 primeros** (el primero falla con `filasEnSheet: esperaba 1, hubo 2`, que es el bug reproducido). Los casos D11 simulan un Android con ahorro de batería y el teléfono bloqueado: se agotan los 8 reintentos y, al volver a la app (`visibilitychange`) o al abrirla de cero, el movimiento se sube solo, sin duplicar aunque el primer envío hubiera llegado; un rechazo no se reenvía y un fallido que se borró no vuelve. Contra `694640f` pasa **6 de 9**.

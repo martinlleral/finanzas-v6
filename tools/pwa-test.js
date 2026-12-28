@@ -3,8 +3,8 @@
  * servidores ajenos.
  *
  * Sirve el sitio por http, lo apaga, lo vuelve lento o publica otra versión, y
- * mira qué ve la persona. Contra la v7.11 (sin service worker) pasan 2 de 12:
- * los dos controles.
+ * mira qué ve la persona. Contra la v7.11 (sin service worker) pasan 3 de 17:
+ * los dos controles y la redirección.
  *
  * Uso: node tools/pwa-test.js index.html
  */
@@ -28,14 +28,18 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
     const srv = http.createServer(async (q, r) => {
       const ruta = decodeURIComponent(q.url.split('?')[0]).replace(/^\/app\//, '');
       if (s.apagado) return q.socket.destroy();
+      if (s.redirige && ruta === '') { r.statusCode = 301; r.setHeader('location', '/app/index.html'); return r.end(); }
       s.pedidos.push(q.url);
       if (s.demoraMs) await espera(s.demoraMs);
       const f = ruta === '' ? ARCHIVO : path.join(RAIZ, ruta);
       fs.readFile(f, (e, d) => {
         if (e) { r.statusCode = 404; return r.end(); }
         r.setHeader('content-type', TIPOS[path.extname(f)] || 'text/plain');
+        if (s.sinCopias && ruta === 'sw.js') d = Buffer.from(d + `;self.addEventListener('activate', () => { caches.open = () => Promise.reject(new Error('sin lugar')); });`);
         r.setHeader('cache-control', 'max-age=600');   // como GitHub Pages
         if (f === ARCHIVO && s.version) d = Buffer.from(d.toString().replace(/APP_VERSION = '[^']+'/, `APP_VERSION = '${s.version}'`));
+        // La señal se corta a mitad de la página: sin avisar, o cerrando la conexión.
+        if (f === ARCHIVO && s.corte) { r.write(d.subarray(0, 100000)); if (s.corte === 'cierra') setTimeout(() => q.socket.destroy(), 300); return; }
         r.end(d);
       });
     });
@@ -58,11 +62,11 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
     const page = await ctx.newPage(); page.setDefaultTimeout(4000 * LENTO);
     page.errores = []; page.on('pageerror', e => page.errores.push(e.message));
     const abrir = async (q = '') => { try { await page.goto(url + q, { timeout: 12000 }); return true; } catch (e) { return false; } };
-    const lista = () => page.evaluate(async () => {   // instalado y con la copia guardada
+    const lista = () => page.evaluate(async t => {   // instalado y con la copia guardada
       if (!('serviceWorker' in navigator)) return false;
-      return Promise.race([navigator.serviceWorker.ready.then(() => true), new Promise(r => setTimeout(() => r(false), 2500))]);
-    });
-    return { s, ctx, page, url, abrir, lista, cerrar: async () => { await ctx.close(); srv.close(); } };
+      return Promise.race([navigator.serviceWorker.ready.then(() => true), new Promise(r => setTimeout(() => r(false), t))]);
+    }, 2500 * LENTO);
+    return { s, ctx, page, url, abrir, lista, cerrar: async () => { await ctx.close(); srv.closeAllConnections(); srv.close(); } };
   }
   const version = p => p.evaluate(() => APP_VERSION).catch(() => 'no abrió');
   const cargar = async p => {
@@ -110,6 +114,25 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
       await x.page.evaluate(() => pressNum('back')); await volver(); await espera(900);
       return [[v1 !== 'v99', 'con un monto escrito no se recarga'], [await version(x.page) === 'v99', await version(x.page)]];
     }],
+    ['Mientras se renueva sola, no deja teclear algo que se va a borrar', async x => {
+      await x.abrir(); await x.lista(); await x.abrir(); x.s.demoraMs = 1500;
+      const tapa = volver => x.page.evaluate(volver => {
+        if (volver) { _abiertaDesde = Date.now() - 24 * 3600e3; document.dispatchEvent(new Event('visibilitychange')); }
+        const b = [...document.querySelectorAll('.num-key')].find(e => e.innerText.trim() === '7').getBoundingClientRect();
+        return !!document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2).closest('#loader'); }, volver);
+      await espera(300); const antes = await tapa(), durante = await tapa(true);
+      await espera(4500); const despues = await tapa();
+      return [[!antes, 'antes no'], [durante, 'el teclado tiene que quedar tapado'], [!despues, 'al terminar vuelve']];
+    }],
+    ['Si el sitio pasa a redirigir, la app instalada sigue abriendo', async x => {
+      await x.abrir(); await x.lista(); await x.abrir(); x.s.redirige = true; x.s.version = 'v99';
+      await x.abrir(); return [[await version(x.page) === 'v99', await version(x.page)]];
+    }],
+    ['Si fallan las copias del teléfono, abre igual con señal', async x => {
+      x.s.sinCopias = true; await x.abrir(); await x.lista(); await espera(300); await x.abrir();
+      const c = await x.page.evaluate(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller));
+      return [[c, 'el service worker tiene que estar activo'], [/^v/.test(await version(x.page)), await version(x.page)]];
+    }],
     ['El token de un link de configuración no queda en la copia guardada', async x => {
       await x.abrir(); await x.lista();
       await x.abrir('?api=' + encodeURIComponent(API) + '&token=SECRETO123'); await espera(500);
@@ -135,7 +158,10 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
         return { d: j.display, n: j.short_name, ok }; });
       const y = await sitio({ ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
       await y.abrir(); const enIphone = await y.page.evaluate(() => !!document.querySelector('link[rel=manifest]')); await y.cerrar();
-      return [[m && m.d === 'standalone' && m.ok.length === 3 && m.ok.every(Boolean), JSON.stringify(m)], [!enIphone, 'en iPhone no va']];
+      const z = await sitio({ ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15' });
+      await z.ctx.addInitScript(() => Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 }));
+      await z.abrir(); const enIpad = await z.page.evaluate(() => !!document.querySelector('link[rel=manifest]')); await z.cerrar();
+      return [[m && m.d === 'standalone' && m.ok.length === 3 && m.ok.every(Boolean), JSON.stringify(m)], [!enIphone, 'en iPhone no va'], [!enIpad, 'en iPad tampoco']];
     }],
     ['No le pide nada a servidores ajenos, tampoco al guardar un gasto', async x => {
       await x.abrir(); await espera(300); await cargar(x.page); await x.page.evaluate(() => { openHistory(); shareConfig(); }); await espera(400);
@@ -175,6 +201,27 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
       x.s.apagado = true; await p.close(); const q = await c.newPage(); const abre = await q.goto(x.url).then(() => q.evaluate(() => APP_VERSION), () => 'no abrió');
       return [[activo, 'el service worker tiene que estar activo'], [filas.length === 1 && cola === 0, `filas ${filas.length}, cola ${cola}`], [/^v/.test(abre), 'sin señal: ' + abre]];
     } finally { await b.close(); planilla.close(); }
+  }]);
+
+  // Media página es una app con botones muertos: tiene que salir la copia, y la
+  // copia no puede quedar pisada por la mitad que llegó.
+  for (const motor of ['chromium', 'webkit']) CASOS.push([`Si la señal se corta a mitad de la descarga, abre la copia entera (${motor})`, async x => {
+    const b = await pw[motor].launch(), malas = [];
+    try {
+      for (const corte of ['se cuelga', 'cierra']) {
+        x.s.corte = null; const c = await b.newContext(), p = await c.newPage(); p.setDefaultTimeout(4000 * LENTO);
+        const anda = async () => { for (const fin = Date.now() + 3000 * LENTO; Date.now() < fin; await espera(100))
+          if (await Promise.race([p.evaluate(() => typeof pressNum === 'function').catch(() => false), espera(1500).then(() => false)])) return true;
+          return false; };
+        await p.goto(x.url); await p.evaluate(() => navigator.serviceWorker.ready.then(() => 1)); await espera(500); await p.goto(x.url);
+        x.s.corte = corte; await p.goto(x.url, { waitUntil: 'commit' }).catch(() => {}); await espera(3500);
+        if (!await anda()) malas.push([false, corte + ': con el corte no abrió la copia']);
+        x.s.corte = null; x.s.apagado = true; await p.goto(x.url, { waitUntil: 'commit' }).catch(() => {}); await espera(800);
+        if (!await anda()) malas.push([false, corte + ': la copia quedó pisada']);
+        x.s.apagado = false; await c.close();
+      }
+      return malas;
+    } finally { await b.close(); }
   }]);
 
   const res = new Array(CASOS.length); let i = 0;

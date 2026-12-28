@@ -11,8 +11,11 @@
     <script>
         // El manifiesto deja instalar la app en Android y en la computadora. En
         // iPhone no va: ahí el ícono guarda el link con el que se agregó, y con
-        // un manifiesto arrancaría sin él, desconectado.
-        if (!/iPhone|iPad|iPod/.test(navigator.userAgent)) {
+        // un manifiesto arrancaría sin él, desconectado. El iPad dice ser una
+        // Mac: se lo reconoce por la pantalla táctil.
+        const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
+            || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+        if (!esIOS) {
             document.head.insertAdjacentHTML('beforeend', '<link rel="manifest" href="manifest.webmanifest">');
         }
         // Abrir sin señal: ver sw.js. Desde un archivo local no hay service worker.
@@ -3268,6 +3271,7 @@
             const quieta = _profundidad() === 0 && !inputVal && !PENDING_SYNC && !_cambiosEnVuelo;
             const conCopia = navigator.serviceWorker && navigator.serviceWorker.controller;
             if (!conCopia || !quieta || Date.now() - _abiertaDesde < RENOVAR_MS) return false;
+            showLoader();   // recargar puede tardar: que nadie teclee algo que se va a borrar
             _recargar();
             return true;
         }
