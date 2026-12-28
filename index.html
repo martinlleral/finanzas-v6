@@ -1300,6 +1300,10 @@
         // API_URL: si hay una guardada en localStorage la usa (uso personal);
         // si no, queda vacía (modo demo para portafolio en GitHub Pages)
         const API_URL = localStorage.getItem('FINANZAS_API_URL') || '';
+        /* ¿El dispositivo pasó a otra planilla y esta página todavía no se enteró?
+         * (otra pestaña, o el instante antes de recargar). La cola guardada ya es
+         * de la otra: mandarla con la dirección de acá la cruzaba de casa. */
+        const _otraPlanilla = () => (localStorage.getItem('FINANZAS_API_URL') || '') !== API_URL;
         // De qué planilla es la cola local, por si la dirección se pierde.
         try { if (API_URL) localStorage.setItem('FINANZAS_COLA_DE', API_URL); } catch (e) {}
 
@@ -1726,7 +1730,7 @@
         // El caché es una copia de la planilla para abrir rápido. Si no entra,
         // no pasa nada: se vuelve a leer. Nunca puede cortar una carga.
         function _guardarCache() {
-            if (IS_DEMO) return;
+            if (IS_DEMO || _otraPlanilla()) return;
             try { localStorage.setItem('FINANZAS_CACHE', JSON.stringify(TRANSACTIONS)); }
             catch (e) { try { localStorage.removeItem('FINANZAS_CACHE'); } catch (e2) {} }
         }
@@ -1762,6 +1766,11 @@
         let _ajuste = null;
         let _viajando = false; // el próximo popstate lo pedimos nosotros
 
+        // Recargar siempre por acá: un viaje por el historial pedido justo
+        // antes cancela la recarga, y la app seguía con la planilla anterior.
+        let _recargando = false;
+        function _recargar() { _recargando = true; location.reload(); }
+
         function _profundidad() {
             return navStack.length + _modales.length
                 + (document.getElementById('confirmView').classList.contains('active') ? 1 : 0);
@@ -1771,7 +1780,7 @@
             if (_ajuste) return;
             _ajuste = setTimeout(() => {
                 _ajuste = null;
-                if (_viajando) return;
+                if (_viajando || _recargando) return;
                 const quiero = _profundidad();
                 let hay = (history.state && history.state.prof) || 0;
                 try {
@@ -2209,6 +2218,7 @@
         function closeModal() { closeModalA11y(document.getElementById('catModal')); }
         function confirmTx(sub) {
             currentTx.subcategory = sub; closeModal();
+            currentTx._uids = null;
             // Si es una extracción se decide ACÁ, con lo que el usuario está
             // viendo: si una sincronización cambia esquema o alias con la
             // confirmación abierta, el par no puede perderse al confirmar.
@@ -2291,12 +2301,13 @@
             const txDate = document.getElementById('txDate').value || fechaLocal();
             const payMethod = currentTx.paymentMethod || '';
 
-            document.getElementById('confirmView').classList.remove('active');
-            document.getElementById('homeView').classList.add('active');
+            // Los uid son de esta confirmación, no de este toque: si hay que
+            // reintentar y el primer envío había llegado, no se escribe dos veces.
+            const uids = currentTx._uids = currentTx._uids || [_makeTxUid(), _makeTxUid()];
 
             // Construcción de la transacción principal
             const newTx = {
-                _uid: _makeTxUid(),
+                _uid: uids[0],
                 d: txDate,
                 t: currentTx.type,
                 c: currentTx.category,
@@ -2319,7 +2330,7 @@
             if (isExtraction) {
                 newTx.desc = _conMarcaExtraccion(currentTx.desc);
                 txsToCommit.push({
-                    _uid: _makeTxUid(),
+                    _uid: uids[1],
                     d: txDate,
                     t: 'Ingreso',
                     c: 'Hogar',
@@ -2330,12 +2341,23 @@
                 });
             }
 
-            // Optimistic update: agregar al array local inmediatamente
-            txsToCommit.forEach(tx => OPTIMISTIC_TXS.push(tx));
-            saveOptimisticTxs();
+            // Otra pestaña pasó este dispositivo a otra planilla.
+            if (_otraPlanilla()) {
+                uiAlert('Este dispositivo pasó a otra planilla. Al aceptar se abre la nueva: cargalo de nuevo ahí si corresponde.',
+                    'No se guardó').then(_recargar);
+                return;
+            }
             // Primero la cola: es lo que hace que el gasto llegue. Lo que sigue
             // es pantalla, y si algo de ahí falla el gasto ya está a salvo.
-            if (conector) enqueueSync(txsToCommit);
+            txsToCommit.forEach(tx => OPTIMISTIC_TXS.push(tx));
+            if (conector && !enqueueSync(txsToCommit)) {
+                OPTIMISTIC_TXS = OPTIMISTIC_TXS.filter(t => !txsToCommit.includes(t));
+                _enviarSinCola(txsToCommit);
+                return;
+            }
+            saveOptimisticTxs();
+            document.getElementById('confirmView').classList.remove('active');
+            document.getElementById('homeView').classList.add('active');
             TRANSACTIONS = TRANSACTIONS.concat(txsToCommit);
             _guardarCache();
             processHistory();
@@ -2361,6 +2383,7 @@
         let OPTIMISTIC_TXS = JSON.parse(localStorage.getItem('FINANZAS_OPTIMISTIC') || '[]');
 
         function saveOptimisticTxs() {
+            if (_otraPlanilla()) return;
             try { localStorage.setItem('FINANZAS_OPTIMISTIC', JSON.stringify(OPTIMISTIC_TXS)); }
             catch (e) { /* quota / private mode */ }
         }
@@ -2382,16 +2405,16 @@
 
         function _saveQueue(q) {
             PENDING_QUEUE = q;
+            if (_otraPlanilla()) return false;
             const json = JSON.stringify(q);
-            try { localStorage.setItem('FINANZAS_PENDING', json); }
+            try { localStorage.setItem('FINANZAS_PENDING', json); return true; }
             catch (e) {
                 // Sin lugar: el caché se puede volver a leer, la cola no.
                 try {
                     localStorage.removeItem('FINANZAS_CACHE');
                     localStorage.setItem('FINANZAS_PENDING', json);
-                } catch (e2) {
-                    _toastSync('⚠️ Este teléfono no tiene lugar para guardar. No cierres la app hasta que suba.');
-                }
+                    return true;
+                } catch (e2) { PENDING_QUEUE = _loadQueue(); return false; }
             }
         }
 
@@ -2408,6 +2431,7 @@
         // Otra pestaña drenó la cola: refrescar el indicador para no mostrar
         // pendientes que ya se fueron.
         window.addEventListener('storage', (e) => {
+            if (e.key === 'FINANZAS_API_URL' && _otraPlanilla()) { _recargar(); return; }
             if (e.key === 'FINANZAS_PENDING') {
                 PENDING_QUEUE = _loadQueue();
                 updatePendingIndicator();
@@ -2675,9 +2699,28 @@
             const batch = Array.isArray(txs) ? txs : [txs];
             const q = _loadQueue();
             q.push({ id: Date.now() + Math.random(), txs: batch, attempts: 0 });
-            _saveQueue(q);
+            if (!_saveQueue(q)) return false;
             updatePendingIndicator();
             processPendingQueue();
+            return true;
+        }
+
+        /* El teléfono no tiene lugar ni para la cola. Se manda en el momento, con
+         * la confirmación abierta: o la planilla contesta que lo tiene, o se
+         * dice que no se guardó y lo escrito sigue ahí. */
+        async function _enviarSinCola(txs) {
+            showLoader();
+            const r = await _cambiando(conector.agregar(txs));
+            hideLoader();
+            if (r.status === 'ok' && txs.every(t => r.confirmados.includes(t._uid))) {
+                inputVal = ''; setAmountDisplay('0');
+                cancelConfirm();
+                _toast('✓ Guardado en la planilla');
+                fetchSync();
+                return;
+            }
+            await uiAlert('Este dispositivo no tiene lugar para guardarlo hasta que haya señal, y la planilla no contestó. '
+                + 'Probá de nuevo con señal, o liberá espacio.', 'No se guardó');
         }
 
         async function processPendingQueue() {
@@ -2751,6 +2794,7 @@
         // y nunca llegaba al sheet. El usuario lo veía, creía que no se había
         // guardado, y lo volvía a cargar a mano — otro duplicado.
         function _pushDeadLetter(item, err) {
+            if (_otraPlanilla()) return;
             try {
                 const dl = JSON.parse(localStorage.getItem('FINANZAS_FAILED') || '[]');
                 dl.push({ ...item, error: String(err), at: new Date().toISOString() });
@@ -2913,6 +2957,7 @@
         }
 
         async function _drainQueue() {
+            if (_otraPlanilla()) { _recargar(); return; }
             let q = _loadQueue();
             while (q.length > 0) {
                 const item = q[0];
@@ -2939,6 +2984,11 @@
                     PENDING_SYNC--;
                     updatePendingIndicator();
                 }
+
+                // Mientras viajaba, el dispositivo pasó a otra planilla: esta cola
+                // ya no es la de antes. Lo enviado quedó guardado aparte con la
+                // suya, y si llegó, el uid evita que se escriba dos veces.
+                if (_otraPlanilla()) { _recargar(); return; }
 
                 // Releer DESPUÉS del await: otra pestaña pudo haber drenado la
                 // cola mientras esperábamos. Solo hacemos shift si la cabeza
@@ -3008,7 +3058,9 @@
             if (reintentarFallidas(true) === 0 && _loadQueue().length > 0) processPendingQueue();
         }
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') { _reanudarSync(); _releerSiHaceFalta(); }
+            if (document.visibilityState !== 'visible') return;
+            if (_otraPlanilla()) { _recargar(); return; }
+            _reanudarSync(); _releerSiHaceFalta();
         });
         // Cargas hechas en el subte o sin señal: se mandan solas apenas vuelve
         // la conexión.
@@ -3206,6 +3258,7 @@
                     foto = _cambios;
                     lectura = await conector.leer();
                 } while (lectura.status === 'ok' && foto !== _cambios && ++vueltas < 3);
+                if (_otraPlanilla()) { _recargar(); return false; }
                 _anotarLectura(lectura.status === 'ok');
                 if (lectura.status === 'ok' && (_cambiosEnVuelo > 0 || foto !== _cambios)) {
                     // Quien está cambiando algo vuelve a leer cuando termina.
@@ -3226,13 +3279,18 @@
                 }
 
                 // Aplicar la configuración y quedarse con las transacciones reales
-                const borrador = _configSucia() && _esquemaConfirmado ? { SCHEMA, ALIASES } : null;
+                // El borrador de ⚙️ se aparta: si la planilla no trae categorías,
+                // extractConfig da por buenas las que hay en memoria. Se conserva
+                // salvo que se haya hecho sobre las genéricas y ahora lleguen las reales.
+                const sucia = _configSucia();
+                const borrador = sucia && (_esquemaConfirmado || !lectura.configs.length) ? { SCHEMA, ALIASES } : null;
+                if (sucia) [SCHEMA, ALIASES] = JSON.parse(_configBase);
                 const cleanTxs = extractConfig(lectura.movimientos, lectura.configs);
                 if (_configBase !== null) {
                     // ⚙️ está abierta: lo que se está editando no se pisa.
                     const base = _fotoConfig();
                     if (borrador) { SCHEMA = borrador.SCHEMA; ALIASES = borrador.ALIASES; aplicarModulos(); }
-                    else if (base !== _configBase) renderConfig();
+                    else if (sucia || base !== _configBase) renderConfig();
                     _configBase = base;
                 }
 
@@ -3309,12 +3367,13 @@
             return { d: tx.d, t: tx.t, c: tx.c, s: tx.s, a: tx.a, desc: tx.desc };
         }
 
-        // ¿No se pudo subir? Tras recargar, la copia en pantalla puede no traer
-        // la marca: se mira también la lista de fallidos.
+        // ¿No se pudo subir? Lo dice la lista de fallidos, no la marca `_failed`:
+        // la copia en pantalla puede tenerla vieja, y con ella se decía
+        // «Eliminada» de algo que ya había vuelto a la cola y subía después.
+        const _uidDe = (tx) => (tx && (tx._uid || tx.u)) || '';
         function _esFallida(tx) {
-            if (!tx) return false;
-            return !!tx._failed || (!!tx._uid && _leerFallidas()
-                .some(i => (i.txs || []).some(t => t && t._uid === tx._uid)));
+            const uid = _uidDe(tx);
+            return !!uid && _leerFallidas().some(i => (i.txs || []).some(t => t && t._uid === uid));
         }
 
         function _txIsPendingSync(tx) {
@@ -3362,6 +3421,16 @@
             : r.status === 'fatal' ? (r.error || 'la planilla lo rechazó') + '.'
             : 'la planilla no contestó. Probá de nuevo cuando haya señal.';
 
+        /* Una fila vieja no tiene uid y se la busca por parecido. Si el pedido
+         * salió y no hubo respuesta, reintentarlo puede dar con otra igual
+         * («Niñera $8000», dos el mismo día): se cierra la ficha y se dice. */
+        function _sinSaber(r, tx, que) {
+            if (r.status !== 'transient' || _uidDe(tx)) return false;
+            if (_txActionsCurrent) closeTxActions();
+            _toast(`⚠️ No sabemos si se ${que}: la planilla no contestó. Fijate en la lista antes de repetirlo.`, true);
+            return true;
+        }
+
         function _refrescarTodo() {
             processHistory();
             _guardarCache();
@@ -3384,12 +3453,12 @@
             let noEstaba = false;
             if (conector) {
                 // Antes del await: que volver a la app mientras se borra no la reencole.
-                const fallida = _esFallida(tx) && tx._uid ? _olvidarFallida(tx._uid) : null;
+                const fallida = _esFallida(tx) ? _olvidarFallida(_uidDe(tx)) : null;
                 // Por uid es exacto; la firma queda de fallback para filas viejas.
                 const r = await _cambiando(conector.borrar({ uid: tx.u || tx._uid || '', firma: _txSignature(tx) }));
                 if (r.status !== 'ok') {
                     if (fallida) _restaurarFallida(fallida);
-                    _toast('⚠️ No se borró: ' + _porQueNo(r), true);
+                    if (!_sinSaber(r, tx, 'borró')) _toast('⚠️ No se borró: ' + _porQueNo(r), true);
                     setTimeout(() => fetchSync(), 1200);
                     return false;
                 }
@@ -3423,7 +3492,7 @@
                 const r = await _cambiando(conector.editar({ uid: tx.u || tx._uid || '', firma: _txSignature(tx) }, changes));
                 setTimeout(() => fetchSync(), 1200);
                 if (r.status !== 'ok') {
-                    _toast('⚠️ No se guardó el cambio: ' + _porQueNo(r), true);
+                    if (!_sinSaber(r, tx, 'cambió')) _toast('⚠️ No se guardó el cambio: ' + _porQueNo(r), true);
                     return false;
                 }
                 const fallida = _esFallida(tx);
@@ -3432,7 +3501,7 @@
                     return false;
                 }
                 // Si todavía no había subido, lo que se reintenta es la versión nueva.
-                if (fallida && tx._uid) _editarFallida(tx._uid, changes);
+                if (fallida) _editarFallida(_uidDe(tx), changes);
             }
             const i = _ubicarTx(tx);
             if (i !== -1) Object.assign(TRANSACTIONS[i], changes);
@@ -3658,8 +3727,7 @@
                 localStorage.setItem('FINANZAS_DEMO_A_PROPOSITO', new Date().toISOString());
                 localStorage.removeItem('FINANZAS_CONECTADA');
                 _cambiarPlanilla('', '');
-                await uiAlert('Modo demo activado. Recargando...', 'Listo');
-                location.reload();
+                _recargar();
                 return;
             }
             // Pedir token también
@@ -3690,8 +3758,7 @@
             _cambiarPlanilla(input.trim(), tok.trim(), llevar);
             if (!tok.trim()) localStorage.removeItem('FINANZAS_API_TOKEN');
             localStorage.removeItem('FINANZAS_CACHE');
-            await uiAlert('API guardada. Recargando...', 'Listo');
-            location.reload();
+            _recargar();   // sin cartel: entre el cambio y la recarga no puede pasar nada
         }
 
         // Hay movimientos sin subir y el dispositivo va a pasar a otra dirección.
@@ -3730,7 +3797,7 @@
             const que = n ? await _preguntarPendientes(n) : 'aparte';
             if (que === null) return;
             _cambiarPlanilla(link.api, link.token, que === 'llevar');
-            location.reload();
+            _recargar();
         }
 
         async function forceRefresh() {
@@ -4149,7 +4216,13 @@
         let _configBase = null;
         function _fotoConfig() { return JSON.stringify([SCHEMA, ALIASES]); }
         function _configSucia() { return _configBase !== null && _fotoConfig() !== _configBase; }
+        let _saliendoDeConfig = false;
         async function _salirDeConfig() {
+            if (_saliendoDeConfig) return;
+            _saliendoDeConfig = true;
+            try { await _preguntarYSalir(); } finally { _saliendoDeConfig = false; }
+        }
+        async function _preguntarYSalir() {
             const que = await _uiDialogOpen({
                 title: 'Hay cambios sin guardar',
                 message: 'Cambiaste categorías o alias y todavía no se guardaron.',
@@ -4165,7 +4238,7 @@
                 [SCHEMA, ALIASES] = JSON.parse(_configBase);
                 aplicarModulos();
             }
-            if (que && !_configSucia()) _popNav();
+            if (que && _configBase !== null && !_configSucia()) _popNav();
         }
 
         // HISTORY
@@ -5070,6 +5143,12 @@
                 const noSubio = [r1, r2].find(r => r && r.status && r.status !== 'ok');
                 if (noSubio) {
                     hideLoader();
+                    if (noSubio !== r1) {   // el esquema subió; los alias, no
+                        if (_configBase !== null) _configBase = JSON.stringify([SCHEMA, JSON.parse(_configBase)[1]]);
+                        await uiAlert('Las categorías se guardaron, pero los alias no: ' + _porQueNo(noSubio)
+                            + ' Tocá «Guardar» de nuevo.', 'Se guardó una parte');
+                        return;
+                    }
                     await uiAlert('No se guardó: ' + _porQueNo(noSubio) + ' Tus cambios siguen acá, sin guardar.',
                         'No se pudo guardar');
                     return;
@@ -5627,7 +5706,7 @@
             if (!n) return;
             localStorage.setItem('FINANZAS_DEVICE', n);
             _toast('Guardado. Se aplica a los movimientos nuevos.');
-            setTimeout(() => location.reload(), 900);   // DEVICE_NAME es const
+            setTimeout(_recargar, 900);   // DEVICE_NAME es const
         }
 
         /* Diagnóstico de conexión, para dejar de adivinar desde afuera.

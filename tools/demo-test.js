@@ -170,7 +170,8 @@ const CASOS = [
     await page.evaluate(() => { configureApi(); }); await page.waitForTimeout(300);
     await page.fill('#uiDialogInput0', ''); await tocar(page, 'OK');
     if (/¿Desconectar/.test(await dialogo(page))) await tocar(page, 'Desconectar');
-    await tocar(page, 'OK'); await page.waitForTimeout(800);
+    await page.waitForTimeout(800);   // se recarga sola (hasta la v7.10 pedía un OK más)
+    if (/Listo/.test(await dialogo(page))) { await tocar(page, 'OK'); await page.waitForTimeout(800); }
     const d = await dialogo(page);
     return [[!(await estado(page)).url, 'tiene que desconectar'], [/Esto es una demo/.test(d), 'aviso común, no el de pérdida: ' + d]];
   }],

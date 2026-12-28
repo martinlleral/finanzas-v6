@@ -6,13 +6,18 @@
  * que no carga, dos cosas a la vez). Cada caso reproduce una.
  *
  * Los que dicen «Control» tendrían que pasar en las dos versiones. Contra
- * 7eb4836 (v7.10) pasan 4 de 25: tres de los cuatro controles y el de los
- * «atrás» muertos. El control que falla ahí, el de borrar, destapó otra falla:
+ * 7eb4836 (v7.10) pasan 5 de 35: tres de los cuatro controles, el de los
+ * «atrás» muertos y el de conectar y desconectar a mano. El control que falla ahí, el de borrar, destapó otra falla:
  * el cartel de confirmación se abría detrás de la ficha y no se podía tocar.
  *
- * Uso: node tools/confianza-test.js index.html
+ * Los diez últimos salieron de una revisión independiente del primer arreglo:
+ * uno era nuevo y grave (al cambiar de planilla la app no se recargaba) y no se
+ * veía porque el test servía la página al instante. Por eso ahora tarda 150 ms y
+ * corre también en WebKit.
+ *
+ * Uso: node tools/confianza-test.js index.html [--webkit] [texto del caso]
  */
-const { chromium } = require('./_playwright');
+const pw = require('./_playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
 const ARCHIVO = path.resolve(process.argv[2] || 'index.html');
 const API = 'https://script.google.com/macros/s/PROPIA/exec', OTRA = 'https://script.google.com/macros/s/OTRA/exec';
@@ -27,14 +32,17 @@ const srv = http.createServer((q, r) => {
   fs.readFile(esPagina ? ARCHIVO : f, (e, d) => {
     if (e) { r.statusCode = 404; return r.end(); }
     r.setHeader('content-type', esPagina ? 'text/html' : /\.js$/.test(f) ? 'text/javascript' : 'application/octet-stream');
-    r.end(d);
+    // La página no llega al instante, como en la vida real: con 0 ms una
+    // recarga cancelada por el historial no se notaba.
+    setTimeout(() => r.end(d), esPagina ? 150 : 0);
   });
 });
 
 (async () => {
   await new Promise(r => srv.listen(0, r));
   const BASE = 'http://localhost:' + srv.address().port + '/';
-  const browser = await chromium.launch();
+  // Con --webkit corre en el motor de iPhone, que recarga y navega con otros tiempos.
+  const browser = await pw[process.argv.includes('--webkit') ? 'webkit' : 'chromium'].launch();
 
   // Cada caso tiene su planilla, que vive fuera de la página y sobrevive a recargas.
   async function abrir({ filas = [], ls = {}, api = true, ruta = '', bloquear = null, ancho = 375, desdeAfuera = false } = {}) {
@@ -289,6 +297,90 @@ const srv = http.createServer((q, r) => {
               [/No se pudo leer/.test(r.inicio), 'en el inicio lo dice el botón: ' + r.inicio],
               [await page.evaluate(() => { const e = document.getElementById('estadoLectura'); return !!e && e.hidden; }), 'al leer se va']];
     }],
+    ['Conectar pegando la URL y el token deja el dispositivo conectado; desconectar, en la demo', async () => {
+      const { page } = await abrir({ api: false });
+      await page.evaluate(() => { configureApi(); }); await espera(250);
+      await page.fill('#uiDialogInput0', API); await tocar(page, 'OK');
+      await page.fill('#uiDialogInput0', 'tok-propio'); await tocar(page, 'OK'); await espera(600);
+      if (/Listo/.test(await dialogo(page))) { await tocar(page, 'OK'); await espera(600); }
+      const a = await page.evaluate(() => API_URL);
+      await page.evaluate(() => { configureApi(); }); await espera(250);
+      await page.fill('#uiDialogInput0', ''); await tocar(page, 'OK'); await tocar(page, 'Desconectar'); await espera(600);
+      if (/Listo/.test(await dialogo(page))) { await tocar(page, 'OK'); await espera(600); }
+      return [[a === API, 'conectado a: ' + a], [await page.evaluate(() => IS_DEMO && !localStorage.FINANZAS_API_URL), 'desconectado']];
+    }],
+    ['Si otra pestaña cambia de planilla, esta no manda nada a la anterior', async () => {
+      const { ctx, page, s } = await abrir({ filas: [FILA] });
+      const otra = await ctx.newPage(); await otra.goto(BASE); await espera(400);
+      await otra.evaluate(([u, t]) => { _cambiarPlanilla(u, t); }, [OTRA, 'tok-otra']); s.sinEnvio = true;
+      await otra.reload(); await espera(300);
+      await otra.evaluate(tx => { OPTIMISTIC_TXS.push(tx); saveOptimisticTxs(); enqueueSync([tx]); }, { ...PENDIENTE, _uid: 'tx_deB' }); await espera(200);
+      s.posts.length = 0; s.sinEnvio = false;
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))).catch(() => {}); await espera(900);
+      return [[!s.posts.some(p => p.url === API), 'mandó a la anterior: ' + JSON.stringify(s.posts.map(p => p.uid))],
+              [await page.evaluate(() => API_URL) === OTRA, 'esta pestaña también tiene que pasar a la nueva']];
+    }],
+    ['Un envío en vuelo al cambiar de planilla no termina en la otra', async () => {
+      const { page, s } = await abrir(); s.sinEnvio = true;
+      await page.evaluate(q => localStorage.setItem('FINANZAS_PENDING', q), JSON.stringify([{ id: 1, txs: [PENDIENTE], attempts: 7 }]));
+      s.envioMs = 300; await page.evaluate(() => { processPendingQueue(); }); await espera(80);
+      const r = await page.evaluate(async ([u, t]) => { _cambiarPlanilla(u, t); await new Promise(r => setTimeout(r, 500)); return { p: _loadQueue().length, f: _deadLetterCount(), ap: Object.keys(localStorage).filter(k => k.startsWith('FINANZAS_APARTE::')).length }; }, [OTRA, 'x']).catch(() => null)   // la app se recarga sola: es lo esperable
+        || await espera(800) || await page.evaluate(() => ({ p: _loadQueue().length, f: _deadLetterCount(), ap: Object.keys(localStorage).filter(k => k.startsWith('FINANZAS_APARTE::')).length }));
+      return [[r.p === 0 && r.f === 0 && r.ap === 1, JSON.stringify(r)]];
+    }],
+    ['Borrar o editar algo que volvió a la cola no dice «listo»: pide esperar', async () => {
+      const tx = { ...PENDIENTE };
+      const { page, s } = await abrir({ filas: [] }); s.sinEnvio = true; s.sinLectura = true;
+      const r = await page.evaluate(async tx => { TRANSACTIONS.push({ ...tx, _failed: true }); OPTIMISTIC_TXS.push(tx); saveOptimisticTxs(); _saveQueue([{ id: 1, txs: [tx], attempts: 0 }]);
+        const t = TRANSACTIONS.find(x => x._uid === 'tx_v'); return [await deleteTxFromSheet(t), await updateTxFromSheet(t, { a: 250 }), document.getElementById('toast').innerText]; }, tx);
+      return [[r[0] === false && r[1] === false && /Esperá/.test(r[2]), JSON.stringify(r)]];
+    }],
+    ['Un fallido que en realidad había llegado, si se borra, no vuelve', async () => {
+      const { page, s } = await abrir({ filas: [{ ...FILA, u: 'tx_v', a: 100 }] });
+      await page.evaluate(tx => localStorage.setItem('FINANZAS_FAILED', JSON.stringify([{ id: 1, txs: [tx], attempts: 8, error: 'x' }])), PENDIENTE);
+      await page.evaluate(async () => { await fetchSync(); await deleteTxFromSheet(TRANSACTIONS.find(t => t.u === 'tx_v')); });
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await espera(600);
+      return [[s.filas[API].length === 0, JSON.stringify(s.filas[API])]];
+    }],
+    ['Dos filas iguales sin uid: un borrado que no contestó no se lleva las dos al reintentar', async () => {
+      const f = { ...FILA, u: '' }; const { page, s } = await abrir({ filas: [f, f] });
+      await page.route('https://script.google.com/**', async (r) => {   // borra una, por firma, y la respuesta se pierde
+        if (r.request().method() !== 'POST') return r.fallback();
+        s.filas[API].splice(0, 1); return r.fulfill({ body: '<html>error</html>', contentType: 'text/html' }); });
+      await ficha(page); await page.click('#txActionsBody button:has-text("Eliminar")'); await espera(200); await tocar(page, 'Eliminar');
+      const t = await toast(page), abierta = await page.evaluate(() => document.getElementById('txActionsModal').classList.contains('open'));
+      return [[/No sabemos si se borró/.test(t), 'decía: ' + t], [!abierta, 'la ficha tiene que cerrarse'], [s.filas[API].length === 1, 'quedó ' + s.filas[API].length]];
+    }],
+    ['En una planilla nueva, una lectura no da por guardado lo que se edita en ⚙️', async () => {
+      const { page, s } = await abrir({ filas: [FILA] });
+      await page.evaluate(async () => { openConfig(); SCHEMA.Egreso['Nueva'] = []; await fetchSync(); });
+      const enCache = await page.evaluate(() => /Nueva/.test(localStorage.getItem('FINANZAS_CFG::' + API_URL) || ''));
+      await page.click('#configView .back-btn'); await espera(300);
+      return [[/sin guardar/.test(await dialogo(page)), 'no preguntó'], [!enCache, 'quedó en el caché sin guardarse']];
+    }],
+    ['Sin nada de lugar: con señal sube igual; sin señal dice que no se guardó y no se pierde lo escrito', async () => {
+      const { page, s } = await abrir();
+      await page.evaluate(() => { const o = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) {
+        if (/PENDING|OPTIMISTIC|CACHE/.test(k)) throw new DOMException('lleno', 'QuotaExceededError'); return o.call(this, k, v); }; });
+      s.sinEnvio = true; await hastaConfirmar(page); await page.fill('#descInput', 'pan'); await page.click('#saveBtn'); await espera(500);
+      const d = await dialogo(page); if (d) await tocar(page, 'OK');
+      const v = await vista(page), escrito = await page.inputValue('#descInput');
+      s.sinEnvio = false; await espera(600); await page.click('#saveBtn').catch(() => {}); await espera(500);
+      return [[/No se guardó/.test(d), 'decía: ' + d], [v === 'confirmView' && escrito === 'pan', v], [s.filas[API].length === 1, 'filas ' + s.filas[API].length], [await vista(page) === 'homeView', 'al final: ' + await vista(page)]];
+    }],
+    ['Si suben las categorías y no los alias, lo dice así', async () => {
+      const { page } = await abrir({ filas: [FILA] });
+      await page.route('https://script.google.com/**', r => r.request().method() === 'POST' && JSON.parse(r.request().postData()).category === 'aliases' ? r.abort() : r.fallback());
+      await page.evaluate(() => { openConfig(); SCHEMA.Egreso['Nueva'] = []; saveConfig(); }); await espera(500);
+      return [[/categorías se guardaron/.test(await dialogo(page)), 'decía: ' + await dialogo(page)]];
+    }],
+    ['Atrás dos veces mientras ⚙️ guarda no deja carteles sueltos', async () => {
+      const { page, s } = await abrir({ filas: [FILA] });
+      await page.evaluate(() => { openConfig(); SCHEMA.Egreso['Nueva'] = []; }); await espera(150);
+      await page.click('#configView .back-btn'); await espera(250); s.envioMs = 400; await tocar(page, 'Guardar');
+      await atras(page); await espera(1000);
+      return [[await vista(page) === 'homeView' && !await dialogo(page), await vista(page) + ' ' + await dialogo(page)], [!page.errores.length, page.errores.join()]];
+    }],
     ['Al volver a la app después de un rato, vuelve a leer la planilla', async () => {
       const { page, s } = await abrir({ filas: [FILA] });
       s.filas[API].push({ ...FILA, u: 'tx_b', a: 900 });   // lo cargó otra persona
@@ -298,7 +390,7 @@ const srv = http.createServer((q, r) => {
     }],
   ];
 
-  const filtro = process.argv[3];
+  const filtro = process.argv.slice(3).find(a => !a.startsWith('--'));
   const lista = CASOS.filter(([n]) => !filtro || n.includes(filtro));
   const res = new Array(lista.length);
   let i = 0;

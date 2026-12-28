@@ -24,9 +24,11 @@ Si se cambia el texto del conector, un mutante cuyo texto ya no aparece sale
 como ERROR: hay que actualizar su par (viejo, nuevo), no borrarlo.
 """
 import json, subprocess, sys, pathlib, tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 WT = pathlib.Path(__file__).resolve().parent.parent
 OUT = pathlib.Path(tempfile.mkdtemp(prefix='mutantes-conector-'))
+(OUT / 'lib').symlink_to(WT / 'lib')   # las copias usan las mismas librerías
 SRC = (WT / 'index.html').read_text(encoding='utf-8')
 
 M = {
@@ -129,15 +131,8 @@ def correr(suite, html):
     r = subprocess.run(['node', f'tools/{suite}.js', str(html)], cwd=WT,
                        capture_output=True, text=True, timeout=600)
     out = r.stdout + r.stderr
-    if suite == 'smoke-test':
-        try:
-            o = json.loads(r.stdout)
-            malos = [f'{k}.{c}' for k in ('flujo', 'unit') for c, v in o[k].items() if v is False]
-            if o['flujo'].get('txsAgregadasConDobleTap') != 1: malos.append('dobleTap')
-            if o['errores']: malos.append(f"errores:{len(o['errores'])}")
-            return (not malos), ('ok' if not malos else 'FALLA ' + ' '.join(malos))
-        except Exception as e:
-            return False, 'FALLA (no corre: ' + out.strip().splitlines()[-1][:80] + ')'
+    if suite == 'smoke-test':   # dice qué falló y sale con error
+        return r.returncode == 0, out.strip().splitlines()[-1][:120]
     linea = [l for l in out.splitlines() if 'pasaron' in l]
     res = linea[-1].strip() if linea else 'sin resumen: ' + (out.strip().splitlines() or ['?'])[-1][:80]
     ok = r.returncode == 0 and bool(linea) and res.split('/')[0] == res.split('/')[1].split()[0]
@@ -161,10 +156,10 @@ def probar(n):
     for s in SUITES:
         ok, res = correr(s, html)
         r[s] = res if ok else '❌ ' + res
+        if not ok: break   # con una suite que lo atrape alcanza
     atrapado = any(v.startswith('❌') for v in r.values())
     etiqueta = ('CONTROL  ' + ('FALLA ' if atrapado else 'pasa  ')) if n == CONTROL else ('ATRAPADO ' if atrapado else 'VIVO     ')
     print(etiqueta + n, json.dumps(r, ensure_ascii=False), flush=True)
-    subprocess.run(['git', '-C', str(WT), 'checkout', '--', 'shot-375-home.png'], capture_output=True)
     return {'atrapado': atrapado, **r}
 
 # El control va primero y decide si la corrida vale.
@@ -174,7 +169,8 @@ if control.get('error') or control.get('atrapado'):
     print('Las suites fallan sin mutante: arreglar eso primero. Ningún mutante se corrió.')
     sys.exit(2)
 
-resultados = {n: probar(n) for n in mutantes}
+with ThreadPoolExecutor(3) as pool:   # de a tres: cada suite abre su propio navegador
+    resultados = dict(zip(mutantes, pool.map(probar, mutantes)))
 print(f'(copias y resultados en {OUT})')
 (OUT / 'resultados.json').write_text(json.dumps({CONTROL: control, **resultados}, ensure_ascii=False, indent=1),
                                      encoding='utf-8')

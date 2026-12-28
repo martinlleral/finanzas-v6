@@ -55,7 +55,8 @@ A Fecha | B Tipo | C Categoría | D Subcategoría | E Monto | F Descripción | G
 ## Convenciones aprendidas (no romper)
 - **Primero la cola, después la pantalla.** En `submitFinal`, `enqueueSync` va antes de dibujar, guardar el caché o festejar: si algo de eso falla, el gasto ya está a salvo. Editar y borrar son al revés que antes: la pantalla cambia **cuando la planilla confirmó**, y si no confirmó se dice (`updateTxFromSheet`, `deleteTxFromSheet`).
 - **Una lectura vieja no se aplica.** Todo lo que cambia la planilla desde la app pasa por `_cambiando()` o suma a `_cambios`; `fetchSync` descarta lo que se leyó antes de ese cambio.
-- **Lo pendiente es de su planilla.** Cambiar de planilla va siempre por `_cambiarPlanilla()`, que guarda aparte la cola de la anterior. Un link con otra planilla pregunta antes.
+- **Lo pendiente es de su planilla.** Cambiar de planilla va siempre por `_cambiarPlanilla()`, que guarda aparte la cola de la anterior. Un link con otra planilla pregunta antes. Una página que quedó abierta con la planilla anterior (`_otraPlanilla()`) no escribe ni manda nada: se recarga.
+- **Recargar es `_recargar()`**, nunca `location.reload()`: un `history.go` pedido justo antes cancela la recarga y la app sigue con la planilla anterior (en WebKit, siempre).
 - **El botón atrás cierra una capa.** Cada vista, modal o confirmación cuenta en `_profundidad()`, y `_ajustarHistorial()` acomoda el historial del navegador. No llamar a `history.pushState` ni a `history.back` en otro lado. Los modales se abren y cierran con `openModalA11y`/`closeModalA11y`, y los carteles (`#uiDialogModal`) van arriba de todos.
 - **El documento nunca scrollea.** Todo el scroll vive dentro de cada `.app-view`. Las 8 vistas inactivas están en `translateX(100%)`: la contención depende de `html{overflow:clip}` + `body{position:relative;overflow:clip}`. Tocar eso destapa 8 anchos de pantalla de scroll lateral.
 - Variables de layout en `:root`: `--pad-x` (padding lateral de las vistas) y `--sa-*` (safe-area del notch; valen 0px sin `viewport-fit=cover`).
@@ -97,7 +98,7 @@ node tools/torta-test.js index.html         # colores de las tortas — 38/38
 node tools/avisos-test.js index.html        # avisos del hogar en impersonal — 4/4
 node tools/fecha-test.js index.html         # la fecha de un gasto, en hora del teléfono — 3/3
 node tools/demo-test.js index.html          # la demo se anuncia y la desconexión no pierde gastos — 14/14
-node tools/confianza-test.js index.html     # lo que la app dice es cierto, y lo cargado llega — 25/25
+node tools/confianza-test.js index.html     # lo que la app dice es cierto, y lo cargado llega — 35/35 (y con `--webkit`)
 ```
 
 - **`sync-test.js`** cubre los caminos donde un bug **no se ve**: la transacción se escribe dos veces o desaparece en silencio. Mockea el servidor y verifica el estado real de la cola, el buffer optimista y los POST. Contra el código previo a la v3 pasaban **1 de los 5 primeros** (el primero falla con `filasEnSheet: esperaba 1, hubo 2`, que es el bug reproducido). Los casos D11 simulan un Android con ahorro de batería y el teléfono bloqueado: se agotan los 8 reintentos y, al volver a la app (`visibilitychange`) o al abrirla de cero, el movimiento se sube solo, sin duplicar aunque el primer envío hubiera llegado; un rechazo no se reenvía y un fallido que se borró no vuelve. Contra `694640f` pasa **6 de 9**.
@@ -112,7 +113,7 @@ node tools/confianza-test.js index.html     # lo que la app dice es cierto, y lo
 
 - **`avisos-test.js`** mira que los avisos del hogar hablen en impersonal («se gastó», «el patrimonio del hogar»). En un hogar de dos, «gastaste… Aflojá un toque» le llega a quien tenga el teléfono por un gasto que pudo hacer la otra persona. Dos mitades: todos los textos de `_computeInsightsInner` salvo los del negocio (que le hablan a quien lo lleva), y tres escenarios con fecha fija que disparan los avisos con verbo, con un chequeo de **qué** avisos aparecieron para que el léxico no pase solo. Contra `22baddd` pasa **0 de 4**; con los avisos apagados (un mutante), los tres escenarios fallan por cobertura.
 
-- **`confianza-test.js`** simula lo que pasa cuando algo sale mal: sin señal, sin un archivo, sin lugar, dos cosas a la vez, el botón atrás. Corre contra una planilla falsa que sobrevive a las recargas y maneja la app como una persona. Contra `7eb4836` pasa **4 de 25**.
+- **`confianza-test.js`** simula lo que pasa cuando algo sale mal: sin señal, sin un archivo, sin lugar, dos cosas a la vez, el botón atrás. Corre contra una planilla falsa que sobrevive a las recargas y maneja la app como una persona. `todos.sh` lo corre también en WebKit, el motor de iPhone. Contra `7eb4836` pasa **5 de 35**.
 
 - **`demo-test.js`** cubre lo que pasa sin la dirección de la planilla: la demo se anuncia al abrir, un teléfono que estuvo conectado dice que perdió la conexión (`SE_DESCONECTO`), ⚙️ pregunta antes de desconectar, lo cargado en la demo se ofrece subir al reconectar (`_ofrecerHuerfanos`; antes se veía como cargado y no subía nunca) y la demo no nombra al negocio real. Contra `07731e8` pasa **2 de 14** (los dos controles). Los demás tests que abren la demo marcan `FINANZAS_DEMO_VISTA` para saltear el aviso.
 

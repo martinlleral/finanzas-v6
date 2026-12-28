@@ -9,6 +9,8 @@ for t in tools/*-test.js tools/layout-harness.js; do
   [[ -n "$1" && "$n" != *"$1"* ]] && continue
   a=index.html; [[ $n == auth-test || $n == backend-test ]] && a=server/apps_script.gs
   ( node "$t" "$a" > "$D/$n.log" 2>&1; echo $? > "$D/$n.rc" ) &
+  # También en el motor de iPhone: recarga y navega con otros tiempos.
+  [[ $n == confianza-test ]] && ( node "$t" "$a" --webkit > "$D/$n-webkit.log" 2>&1; echo $? > "$D/$n-webkit.rc" ) &
 done
 wait
 malas=0
