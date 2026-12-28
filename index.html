@@ -697,6 +697,30 @@
             font-weight: 600;
         }
 
+        /* Los carteles van arriba de cualquier otro modal. Con el mismo z-index
+           ganaba el último del HTML, la ficha: «¿Eliminar transacción?» se
+           abría detrás y borrar un movimiento desde la app era imposible. */
+        #uiDialogModal { z-index: 150; }
+
+        .estado-lectura {
+            display: block;
+            width: 100%;
+            margin: 0 0 15px;
+            padding: 10px 14px;
+            border: 0;
+            border-left: 4px solid var(--warning);
+            border-radius: 10px;
+            background: #fff8e6;
+            color: #444;
+            font: inherit;
+            font-size: 0.85rem;
+            line-height: 1.35;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .estado-lectura[hidden] { display: none; }
+
         .demo-badge {
             position: fixed;
             bottom: 10px;
@@ -724,6 +748,7 @@
     </div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <div id="demoBadge" class="demo-badge" style="display:none;" role="status">DEMO — datos ficticios</div>
+    <button id="estadoLectura" class="estado-lectura" type="button" onclick="forceRefresh()" hidden></button>
     <audio id="sfx-success" src="https://assets.mixkit.co/active_storage/sfx/2000/2000-preview.mp3"></audio>
 
     <!-- 1. HOME VIEW -->
@@ -1171,6 +1196,58 @@
             } catch (e) { /* sin almacenamiento no hay nada que migrar */ }
         }
 
+        /* Cambiar la planilla de este dispositivo, sin mezclar lo de una con la otra.
+         *
+         * Lo que todavía no subió es de la planilla en la que se cargó. Antes
+         * quedaba en una cola única: al abrir el link de otra planilla, los
+         * gastos pendientes de una casa se mandaban a la otra. Ahora se
+         * guardan aparte, con su planilla, y vuelven cuando se vuelve a ella.
+         *
+         * `llevar`: la planilla es la misma y solo cambió la dirección (el
+         * script se volvió a publicar). Ahí lo pendiente sí viaja. */
+        const COLAS_LOCALES = ['FINANZAS_PENDING', 'FINANZAS_FAILED', 'FINANZAS_OPTIMISTIC'];
+        const APARTE = 'FINANZAS_APARTE::';
+        function _cambiarPlanilla(nueva, token, llevar = false) {
+            const anterior = localStorage.getItem('FINANZAS_API_URL')
+                || localStorage.getItem('FINANZAS_COLA_DE') || '';
+            if (nueva !== anterior) {
+                _anotarOrigenCacheViejo();
+                if (anterior && !llevar) {
+                    const aparte = {};
+                    COLAS_LOCALES.forEach(k => {
+                        const v = localStorage.getItem(k);
+                        if (v && v !== '[]') aparte[k] = v;
+                    });
+                    if (Object.keys(aparte).length) localStorage.setItem(APARTE + anterior, JSON.stringify(aparte));
+                    COLAS_LOCALES.forEach(k => localStorage.removeItem(k));
+                }
+                const vuelve = nueva && localStorage.getItem(APARTE + nueva);
+                if (vuelve) {
+                    try {
+                        const g = JSON.parse(vuelve);
+                        Object.keys(g).filter(k => COLAS_LOCALES.includes(k)).forEach(k => {
+                            const hay = JSON.parse(localStorage.getItem(k) || '[]');
+                            localStorage.setItem(k, JSON.stringify(JSON.parse(g[k]).concat(hay)));
+                        });
+                        localStorage.removeItem(APARTE + nueva);
+                    } catch (e) { console.warn('No se pudo recuperar lo pendiente:', e); }
+                }
+                localStorage.removeItem('FINANZAS_CACHE');
+                localStorage.removeItem('FINANZAS_LEIDA_A');
+                localStorage.removeItem('FINANZAS_COLA_DE');
+                // El token es de la planilla anterior: mandarlo a la nueva no
+                // sirve y es una clave ajena.
+                localStorage.removeItem('FINANZAS_API_TOKEN');
+            }
+            if (nueva) localStorage.setItem('FINANZAS_API_URL', nueva);
+            else localStorage.removeItem('FINANZAS_API_URL');
+            if (token) localStorage.setItem('FINANZAS_API_TOKEN', token);
+        }
+
+        // Un link que trae OTRA planilla que la que ya usa este dispositivo no
+        // se aplica solo: se pregunta al terminar de abrir (_preguntarPorLink).
+        let LINK_A_CONFIRMAR = null;
+
         (function handleApiFromUrl() {
             const params = new URLSearchParams(window.location.search);
             const apiParam = params.get('api');
@@ -1183,8 +1260,6 @@
                     safe = u.protocol === 'https:' && u.hostname === 'script.google.com';
                 } catch (e) { safe = false; }
                 if (safe) {
-                    _anotarOrigenCacheViejo();
-                    localStorage.setItem('FINANZAS_API_URL', apiParam.trim());
                     /* El token del link se aplica SOLO si tiene forma de token.
                      *
                      * history.replaceState limpia la URL de la sesión, pero NO
@@ -1200,13 +1275,15 @@
                      *
                      * Un token nunca es una URL. Rechazarlo acá corta el ciclo:
                      * el link viejo deja de poder pisar una configuración sana. */
-                    const tk = (tokenParam || '').trim();
-                    if (tk && !/^https?:\/\//i.test(tk) && tk !== apiParam.trim()) {
-                        localStorage.setItem('FINANZAS_API_TOKEN', tk);
-                    } else if (tk) {
+                    const nueva = apiParam.trim();
+                    let tk = (tokenParam || '').trim();
+                    if (tk && (/^https?:\/\//i.test(tk) || tk === nueva)) {
                         console.warn('Token del link ignorado: tiene forma de URL, no de token.');
+                        tk = '';
                     }
-                    localStorage.removeItem('FINANZAS_CACHE');
+                    const actual = localStorage.getItem('FINANZAS_API_URL');
+                    if (actual && actual !== nueva) LINK_A_CONFIRMAR = { api: nueva, token: tk };
+                    else _cambiarPlanilla(nueva, tk);
                 } else {
                     console.warn('API URL rechazada por seguridad:', apiParam);
                     // En este punto los helpers de diálogo todavía no se cargaron (script de bootstrap),
@@ -1223,6 +1300,8 @@
         // API_URL: si hay una guardada en localStorage la usa (uso personal);
         // si no, queda vacía (modo demo para portafolio en GitHub Pages)
         const API_URL = localStorage.getItem('FINANZAS_API_URL') || '';
+        // De qué planilla es la cola local, por si la dirección se pierde.
+        try { if (API_URL) localStorage.setItem('FINANZAS_COLA_DE', API_URL); } catch (e) {}
 
         /* Auto-reparación del token.
          *
@@ -1256,7 +1335,7 @@
            de iOS cachean fuerte, así que un dispositivo puede quedar semanas en
            una versión vieja mientras otro ya tiene la nueva, y el síntoma es el
            mismo. Bumpearla en cada deploy que toque el motor de sync. */
-        const APP_VERSION = 'v7.10';
+        const APP_VERSION = 'v7.11';
 
         /* Identidad del ALMACENAMIENTO, no del teléfono.
          *
@@ -1629,9 +1708,28 @@
             { d:'2026-04-11', t:'Egreso', c:'Proyectos', s:'', a:45000, desc:'Servicios digitales' },
         ];
 
-        let TRANSACTIONS = IS_DEMO
-            ? [...DEMO_DATA]
-            : (JSON.parse(localStorage.getItem('FINANZAS_CACHE')) || []);
+        /* Los gráficos y el papel picado son adornos: si sus archivos no
+         * cargaron, la app sigue. El 27/12/2026 el servidor que los daba
+         * rechazó a una casa entera, y sin ellos un gasto se veía cargado y no
+         * entraba en la cola. */
+        if (typeof window.confetti !== 'function') window.confetti = () => {};
+        if (typeof window.Chart !== 'function') {
+            window.Chart = class { destroy() {} update() {} resize() {} };
+        }
+
+        let TRANSACTIONS = IS_DEMO ? [...DEMO_DATA] : _leerCache();
+
+        function _leerCache() {
+            try { return JSON.parse(localStorage.getItem('FINANZAS_CACHE')) || []; }
+            catch (e) { return []; }
+        }
+        // El caché es una copia de la planilla para abrir rápido. Si no entra,
+        // no pasa nada: se vuelve a leer. Nunca puede cortar una carga.
+        function _guardarCache() {
+            if (IS_DEMO) return;
+            try { localStorage.setItem('FINANZAS_CACHE', JSON.stringify(TRANSACTIONS)); }
+            catch (e) { try { localStorage.removeItem('FINANZAS_CACHE'); } catch (e2) {} }
+        }
         let HISTORY_MAP = {};
         let currentTx = { type: '', category: '', subcategory: '', amount: 0, desc: '' };
 
@@ -1650,17 +1748,62 @@
         }
 
         /* --- NAVIGATION --- */
-        // navStack es la fuente de verdad interna. history.state se usa en paralelo
-        // para que el botón atrás del browser/Android dispare popstate → goBack sin
-        // loops. _skipHistory=true evita empujar al history cuando quien llama ya
-        // vino desde popstate.
+        /* El botón atrás cierra lo que está más arriba: un cartel, la ficha de un
+         * movimiento, la confirmación de un gasto o una vista. Recién en el
+         * inicio, sin nada abierto, sale de la app.
+         *
+         * La app lleva la cuenta de sus capas (_profundidad) y el historial del
+         * navegador la sigue: _ajustarHistorial agrega o saca entradas hasta
+         * que coinciden. Va con setTimeout para que pasar de una capa a otra
+         * (elegir la subcategoría cierra el menú y abre la confirmación) cuente
+         * como un solo movimiento. */
         const navStack = [];
-        let _skipHistoryPush = false;
+        const _modales = [];   // los abiertos, el de arriba al final
+        let _ajuste = null;
+        let _viajando = false; // el próximo popstate lo pedimos nosotros
+
+        function _profundidad() {
+            return navStack.length + _modales.length
+                + (document.getElementById('confirmView').classList.contains('active') ? 1 : 0);
+        }
+
+        function _ajustarHistorial() {
+            if (_ajuste) return;
+            _ajuste = setTimeout(() => {
+                _ajuste = null;
+                if (_viajando) return;
+                const quiero = _profundidad();
+                let hay = (history.state && history.state.prof) || 0;
+                try {
+                    while (hay < quiero) history.pushState({ prof: ++hay }, '');
+                    if (hay > quiero) {
+                        _viajando = true;
+                        history.go(quiero - hay);
+                        setTimeout(() => { _viajando = false; }, 1000);   // por si no llega
+                    }
+                } catch (e) { /* history API puede fallar en file:// */ }
+            }, 0);
+        }
+
+        function _cerrarModalDeArriba() {
+            const id = _modales[_modales.length - 1].el.id;
+            if (id === 'catModal') closeModal();
+            else if (id === 'qrModal') closeQrModal();
+            else if (id === 'txActionsModal') closeTxActions();
+            else _uiDialogClose(null);
+        }
+
+        function _cerrarCapa() {
+            if (_modales.length) _cerrarModalDeArriba();
+            else if (document.getElementById('confirmView').classList.contains('active')) cancelConfirm();
+            else goBack();
+        }
 
         function _renderView(viewId, context) {
             document.querySelectorAll('.app-view').forEach(v => { if (v.id !== viewId) v.classList.remove('active'); });
             document.getElementById(viewId).classList.add('active');
             window.currentContext = context || {};
+            if (viewId !== 'configView') _configBase = null;
             if (viewId === 'historyView') renderHistory();
             if (viewId === 'monthView') renderMonth(context.monthKey);
             if (viewId === 'breakdownView') renderBreakdown(context.monthKey, context.type);
@@ -1669,6 +1812,8 @@
             if (viewId === 'marDePanView') renderMarDePan();
             if (viewId === 'hogarView') renderHogar();
             if (viewId === 'configView') renderConfig();
+            _pintarLectura();
+            _ajustarHistorial();
         }
 
         function navigate(viewId, context = {}) {
@@ -1676,25 +1821,14 @@
             if (current && current.id !== viewId) {
                 navStack.push({ id: current.id, context: window.currentContext });
                 current.classList.remove('active');
-                // Empujar al history para que el back físico cierre esta vista primero
-                if (!_skipHistoryPush) {
-                    try {
-                        history.pushState({ navDepth: navStack.length, viewId: viewId }, '');
-                    } catch (e) { /* history API puede fallar en file:// */ }
-                }
             }
             _renderView(viewId, context);
         }
 
         function goBack() {
             if (navStack.length === 0) return;
-            // Si hay history state nuestro, delegamos al browser: history.back()
-            // dispara popstate que termina llamando a _popNav() abajo.
-            if (history.state && typeof history.state.navDepth === 'number') {
-                history.back();
-                return;
-            }
-            // Fallback sin history (file:// / entornos raros)
+            const act = document.querySelector('.app-view.active');
+            if (act && act.id === 'configView' && _configSucia()) { _salirDeConfig(); return; }
             _popNav();
         }
 
@@ -1706,20 +1840,15 @@
         }
 
         window.addEventListener('popstate', (e) => {
-            // El browser ya retrocedió el history; solo tenemos que reflejar eso
-            // en el navStack interno. Si el usuario va hacia adelante (forward)
-            // no lo soportamos: llevamos al root.
-            if (navStack.length > 0) {
-                _popNav();
-            } else {
-                // Sin stack interno, sincronizar a home sin empujar nuevo state
-                _skipHistoryPush = true;
-                const currentActive = document.querySelector('.app-view.active');
-                if (currentActive && currentActive.id !== 'homeView') {
-                    _renderView('homeView', {});
-                }
-                _skipHistoryPush = false;
+            if (_viajando) { _viajando = false; _ajustarHistorial(); return; }
+            const queda = (e.state && e.state.prof) || 0;
+            // Si algo no se cierra (⚙️ con cambios sin guardar pregunta antes),
+            // _ajustarHistorial repone la entrada que se gastó.
+            for (let p = _profundidad(); p > queda; p = _profundidad()) {
+                _cerrarCapa();
+                if (_profundidad() >= p) break;
             }
+            _ajustarHistorial();
         });
 
         /* --- HELPERS de fecha robustos --- */
@@ -2095,6 +2224,7 @@
             // Reset medio de pago a ninguno
             currentTx.paymentMethod = '';
             _selectPayOpt(document.querySelector('.pay-opt[data-pay=""]'));
+            _ajustarHistorial();
             setTimeout(() => document.getElementById('descInput').focus(), 300);
         }
 
@@ -2141,6 +2271,7 @@
         function cancelConfirm() {
             document.getElementById('confirmView').classList.remove('active');
             document.getElementById('homeView').classList.add('active');
+            _ajustarHistorial();
         }
         // Guard anti-doble-disparo. En iOS el `click` fantasma llega hasta ~300ms
         // después del touchend, así que el reset va con delay, no inmediato.
@@ -2202,18 +2333,16 @@
             // Optimistic update: agregar al array local inmediatamente
             txsToCommit.forEach(tx => OPTIMISTIC_TXS.push(tx));
             saveOptimisticTxs();
+            // Primero la cola: es lo que hace que el gasto llegue. Lo que sigue
+            // es pantalla, y si algo de ahí falla el gasto ya está a salvo.
+            if (conector) enqueueSync(txsToCommit);
             TRANSACTIONS = TRANSACTIONS.concat(txsToCommit);
-            if (!IS_DEMO) localStorage.setItem('FINANZAS_CACHE', JSON.stringify(TRANSACTIONS));
+            _guardarCache();
             processHistory();
             inputVal = ""; setAmountDisplay("0");
             successEffects();
-
-            // Sync en background (no bloquea UI)
-            if (conector) {
-                enqueueSync(txsToCommit);
-            } else {
-                _toast('Es la demo: esto no se guardó en ninguna planilla.', true);
-            }
+            if (!conector) _toast('Es la demo: esto no se guardó en ninguna planilla.', true);
+            _ajustarHistorial();
         }
 
         /* --- SYNC: buffer de transacciones optimistas + cola persistente --- */
@@ -2253,8 +2382,17 @@
 
         function _saveQueue(q) {
             PENDING_QUEUE = q;
-            try { localStorage.setItem('FINANZAS_PENDING', JSON.stringify(q)); }
-            catch (e) { /* quota / private mode */ }
+            const json = JSON.stringify(q);
+            try { localStorage.setItem('FINANZAS_PENDING', json); }
+            catch (e) {
+                // Sin lugar: el caché se puede volver a leer, la cola no.
+                try {
+                    localStorage.removeItem('FINANZAS_CACHE');
+                    localStorage.setItem('FINANZAS_PENDING', json);
+                } catch (e2) {
+                    _toastSync('⚠️ Este teléfono no tiene lugar para guardar. No cierres la app hasta que suba.');
+                }
+            }
         }
 
         function savePendingQueue() { _saveQueue(PENDING_QUEUE); }
@@ -2409,8 +2547,14 @@
                 async leer() {
                     let raw;
                     try {
-                        const res = await fetch(`${url}?action=getRawData${conToken}`);
-                        raw = await res.json();
+                        // Con tope: sin él, una conexión colgada dejaba la
+                        // pantalla de carga para siempre.
+                        const ac = new AbortController();
+                        const tope = setTimeout(() => ac.abort(), POST_TIMEOUT_MS);
+                        try {
+                            const res = await fetch(`${url}?action=getRawData${conToken}`, { signal: ac.signal });
+                            raw = await res.json();
+                        } finally { clearTimeout(tope); }
                     } catch (e) {
                         return { status: 'transient', error: String(e) };
                     }
@@ -2515,6 +2659,10 @@
                 syncBtn.innerHTML = `<span aria-hidden="true">⏳</span><span aria-hidden="true">${total}</span>`;
                 syncBtn.style.color = 'var(--warning)';
                 syncBtn.setAttribute('aria-label', `Sincronizando (${total} pendientes)`);
+            } else if (_lecturaFallo) {
+                syncBtn.innerHTML = '<span aria-hidden="true">⚠️</span>';
+                syncBtn.style.color = '';
+                syncBtn.setAttribute('aria-label', 'No se pudo leer la planilla. Tocá para reintentar');
             } else {
                 syncBtn.innerHTML = '<span aria-hidden="true">🔄</span>';
                 syncBtn.style.color = '';
@@ -2572,7 +2720,22 @@
             return item.txs.every(t => !t._uid || ok.has(t._uid));
         }
 
+        /* Una lectura que salió ANTES de un cambio trae la planilla de antes.
+         * Aplicarla escondía el gasto recién subido (ya no estaba entre los
+         * pendientes y la foto todavía no lo tenía) o deshacía una edición.
+         * `_cambios` cuenta lo que cambió en la planilla desde acá: si se movió
+         * mientras se leía, esa lectura no vale. */
+        let _cambios = 0;
+        let _cambiosEnVuelo = 0;
+        async function _cambiando(promesa) {
+            _cambiosEnVuelo++;
+            try { return await promesa; }
+            catch (e) { return { status: 'transient', error: String(e) }; }
+            finally { _cambiosEnVuelo--; _cambios++; }
+        }
+
         function _clearOptimistic(txs) {
+            _cambios++;
             txs.forEach(tx => {
                 let idx = -1;
                 if (tx._uid) idx = OPTIMISTIC_TXS.findIndex(t => t && t._uid === tx._uid);
@@ -2649,9 +2812,13 @@
         // de estar pendiente. Si quedara en el dead-letter, el próximo
         // reintento (el 🔄 o volver a la app) lo subiría igual, y si el primer
         // envío había llegado, la fila recién borrada volvería a la planilla.
+        // Devuelve lo que sacó, para poder ponerlo de vuelta si el borrado no llega.
         function _olvidarFallida(uid) {
-            if (!uid) return;
+            if (!uid) return null;
             const dl = _leerFallidas();
+            const sacado = { items: dl
+                .map(item => ({ ...item, txs: (item.txs || []).filter(t => t && t._uid === uid) }))
+                .filter(item => item.txs.length > 0), opt: null };
             if (dl.length) {
                 // De una extracción dual se saca solo la mitad borrada.
                 const quedan = dl
@@ -2661,8 +2828,25 @@
                 else localStorage.removeItem('FINANZAS_FAILED');
             }
             const idx = OPTIMISTIC_TXS.findIndex(t => t && t._uid === uid);
-            if (idx !== -1) { OPTIMISTIC_TXS.splice(idx, 1); saveOptimisticTxs(); }
+            if (idx !== -1) { sacado.opt = OPTIMISTIC_TXS.splice(idx, 1)[0]; saveOptimisticTxs(); }
             updatePendingIndicator();
+            return sacado;
+        }
+
+        function _restaurarFallida(sacado) {
+            if (sacado.items.length) {
+                localStorage.setItem('FINANZAS_FAILED', JSON.stringify(_leerFallidas().concat(sacado.items)));
+            }
+            if (sacado.opt) { OPTIMISTIC_TXS.push(sacado.opt); saveOptimisticTxs(); }
+            updatePendingIndicator();
+        }
+
+        function _editarFallida(uid, cambios) {
+            const dl = _leerFallidas();
+            dl.forEach(item => (item.txs || []).forEach(t => { if (t && t._uid === uid) Object.assign(t, cambios); }));
+            if (dl.length) localStorage.setItem('FINANZAS_FAILED', JSON.stringify(dl));
+            OPTIMISTIC_TXS.forEach(t => { if (t && t._uid === uid) Object.assign(t, cambios); });
+            saveOptimisticTxs();
         }
 
         /* Movimientos que este teléfono muestra como cargados y que nadie va a
@@ -2824,11 +3008,11 @@
             if (reintentarFallidas(true) === 0 && _loadQueue().length > 0) processPendingQueue();
         }
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') _reanudarSync();
+            if (document.visibilityState === 'visible') { _reanudarSync(); _releerSiHaceFalta(); }
         });
         // Cargas hechas en el subte o sin señal: se mandan solas apenas vuelve
         // la conexión.
-        window.addEventListener('online', _reanudarSync);
+        window.addEventListener('online', () => { _reanudarSync(); _releerSiHaceFalta(); });
 
         /* --- DATA & FETCH --- */
         async function fetchData(force = false) {
@@ -2975,18 +3159,59 @@
                 // al sheet de la familia.
                 return;
             }
-            const r = await conector.guardarConfig(kind, data);
-            _guardarConfigLocal();
-            if (r.status !== 'ok') {
-                _toastSync('⚠️ La config quedó guardada en este dispositivo pero no se subió');
-            }
+            const r = await _cambiando(conector.guardarConfig(kind, data));
+            if (r.status === 'ok') _guardarConfigLocal();
             return r;
+        }
+
+        /* ¿Se pudo leer la planilla? Si no, hay que decirlo: la pantalla
+         * muestra lo último que se leyó, y sin fecha parece actual. */
+        const LECTURA_VIEJA_MS = 5 * 60 * 1000;
+        let _lecturaFallo = false;
+        function _anotarLectura(ok) {
+            _lecturaFallo = !ok;
+            if (ok) { try { localStorage.setItem('FINANZAS_LEIDA_A', String(Date.now())); } catch (e) {} }
+            _pintarLectura();
+            updatePendingIndicator();
+        }
+        function _pintarLectura() {
+            const el = document.getElementById('estadoLectura');
+            if (!el) return;
+            const act = document.querySelector('.app-view.active');
+            const header = act && act.querySelector('.header');
+            const va = _lecturaFallo && header && !['configView', 'confirmView'].includes(act.id);
+            el.hidden = !va;
+            if (!va) return;
+            const a = Number(localStorage.getItem('FINANZAS_LEIDA_A')) || 0;
+            const d = new Date(a);
+            const dos = (n) => String(n).padStart(2, '0');
+            const cuando = fechaLocal(d) === fechaLocal() ? 'hoy' : `el ${dos(d.getDate())}/${dos(d.getMonth() + 1)}`;
+            el.textContent = '⚠️ No se pudo leer la planilla. '
+                + (a ? `Esto es lo que había ${cuando} a las ${dos(d.getHours())}:${dos(d.getMinutes())}. ` : '')
+                + 'Tocá para reintentar.';
+            header.after(el);
+        }
+        // Al volver a la app: lo que otra persona cargó mientras tanto.
+        function _releerSiHaceFalta() {
+            if (!conector) return;
+            const a = Number(localStorage.getItem('FINANZAS_LEIDA_A')) || 0;
+            if (_lecturaFallo || Date.now() - a > LECTURA_VIEJA_MS) fetchSync();
         }
 
         async function fetchSync() {
             if (!conector) return false;
             try {
-                const lectura = await conector.leer();
+                let lectura, foto, vueltas = 0;
+                do {
+                    foto = _cambios;
+                    lectura = await conector.leer();
+                } while (lectura.status === 'ok' && foto !== _cambios && ++vueltas < 3);
+                _anotarLectura(lectura.status === 'ok');
+                if (lectura.status === 'ok' && (_cambiosEnVuelo > 0 || foto !== _cambios)) {
+                    // Quien está cambiando algo vuelve a leer cuando termina.
+                    if (!_cambiosEnVuelo) setTimeout(() => fetchSync(), 1500);
+                    return true;
+                }
                 if (lectura.status !== 'ok') {
                     // Con `aviso`, el destino dijo por qué no (el token): se le
                     // dice a la persona. Sin él, fue la red o una respuesta
@@ -3001,7 +3226,15 @@
                 }
 
                 // Aplicar la configuración y quedarse con las transacciones reales
+                const borrador = _configSucia() && _esquemaConfirmado ? { SCHEMA, ALIASES } : null;
                 const cleanTxs = extractConfig(lectura.movimientos, lectura.configs);
+                if (_configBase !== null) {
+                    // ⚙️ está abierta: lo que se está editando no se pisa.
+                    const base = _fotoConfig();
+                    if (borrador) { SCHEMA = borrador.SCHEMA; ALIASES = borrador.ALIASES; aplicarModulos(); }
+                    else if (base !== _configBase) renderConfig();
+                    _configBase = base;
+                }
 
                 // ¿Qué transacciones ya aterrizaron en el sheet?
                 const sigOf = (t) => `${t.d}|${t.t}|${t.c}|${t.s}|${t.a}|${t.desc}`;
@@ -3054,7 +3287,7 @@
                 // Actualizar solo si hay cambios
                 if (JSON.stringify(TRANSACTIONS) !== JSON.stringify(merged)) {
                     TRANSACTIONS = merged;
-                    localStorage.setItem('FINANZAS_CACHE', JSON.stringify(merged));
+                    _guardarCache();
                     processHistory();
 
                     // Re-renderizar panel activo
@@ -3076,11 +3309,19 @@
             return { d: tx.d, t: tx.t, c: tx.c, s: tx.s, a: tx.a, desc: tx.desc };
         }
 
+        // ¿No se pudo subir? Tras recargar, la copia en pantalla puede no traer
+        // la marca: se mira también la lista de fallidos.
+        function _esFallida(tx) {
+            if (!tx) return false;
+            return !!tx._failed || (!!tx._uid && _leerFallidas()
+                .some(i => (i.txs || []).some(t => t && t._uid === tx._uid)));
+        }
+
         function _txIsPendingSync(tx) {
             // Una tx que ya falló definitivamente NO está pendiente: está muerta.
             // Tratarla como pendiente la volvía imposible de borrar o editar, y
             // quedaba de fantasma para siempre.
-            if (tx && tx._failed) return false;
+            if (_esFallida(tx)) return false;
             // Busca si la tx sigue en la cola de pending (no llegó al sheet todavía).
             // Match por _uid si existe, sino por referencia (tx cargadas del sheet no tienen uid).
             if (tx && tx._uid) {
@@ -3106,35 +3347,61 @@
             if (searchInput && searchInput.value && act.id === 'historyView') runSearch();
         }
 
+        // El movimiento puede ser una copia de antes de la última lectura (la
+        // ficha quedó abierta y la planilla se volvió a leer): se lo busca.
+        function _ubicarTx(tx) {
+            const i = TRANSACTIONS.indexOf(tx);
+            if (i !== -1) return i;
+            const uid = tx.u || tx._uid;
+            if (uid) return TRANSACTIONS.findIndex(t => t && (t.u || t._uid) === uid);
+            const firma = JSON.stringify(_txSignature(tx));
+            return TRANSACTIONS.findIndex(t => t && JSON.stringify(_txSignature(t)) === firma);
+        }
+
+        const _porQueNo = (r) => /unauthorized/i.test(r.error || '') ? 'el token de acceso no coincide.'
+            : r.status === 'fatal' ? (r.error || 'la planilla lo rechazó') + '.'
+            : 'la planilla no contestó. Probá de nuevo cuando haya señal.';
+
+        function _refrescarTodo() {
+            processHistory();
+            _guardarCache();
+            _rerenderActiveView();
+        }
+
+        /* Editar y borrar: primero la planilla, después la pantalla.
+         *
+         * Antes era al revés: la pantalla cambiaba, decía «✓ Actualizada» y, si
+         * el envío no había llegado, la próxima lectura lo deshacía sin avisar.
+         * Devuelven true solo si la planilla lo confirmó. */
         async function deleteTxFromSheet(tx) {
             if (_txIsPendingSync(tx)) {
                 _toast('⏳ Esperá a que termine de sincronizar', true);
                 return false;
             }
-            const idx = TRANSACTIONS.indexOf(tx);
-            if (idx === -1) return false;
-            const signature = _txSignature(tx);
-            TRANSACTIONS.splice(idx, 1);
-            // Antes del await: que volver a la app mientras se borra no la reencole.
-            if (tx._uid) _olvidarFallida(tx._uid);
-            processHistory();
-            if (!IS_DEMO) localStorage.setItem('FINANZAS_CACHE', JSON.stringify(TRANSACTIONS));
-            _rerenderActiveView();
-
+            const idx = _ubicarTx(tx);
+            if (idx === -1) { _toast('Ese movimiento ya no está.', true); return false; }
+            tx = TRANSACTIONS[idx];
+            let noEstaba = false;
             if (conector) {
+                // Antes del await: que volver a la app mientras se borra no la reencole.
+                const fallida = _esFallida(tx) && tx._uid ? _olvidarFallida(tx._uid) : null;
                 // Por uid es exacto; la firma queda de fallback para filas viejas.
-                const r = await conector.borrar({ uid: tx.u || tx._uid || '', firma: signature });
-                if (r.status === 'ok' && r.encontradas === 0) {
-                    // Antes esto era silencio total: la fila seguía en el sheet y
-                    // volvía a aparecer en el próximo fetchSync sin explicación.
-                    _toast('⚠️ No se encontró esa fila en el sheet', true);
-                } else if (r.status !== 'ok') {
-                    _toast('⚠️ No se pudo borrar del sheet: ' + (r.error || ''), true);
+                const r = await _cambiando(conector.borrar({ uid: tx.u || tx._uid || '', firma: _txSignature(tx) }));
+                if (r.status !== 'ok') {
+                    if (fallida) _restaurarFallida(fallida);
+                    _toast('⚠️ No se borró: ' + _porQueNo(r), true);
+                    setTimeout(() => fetchSync(), 1200);
+                    return false;
                 }
-                // Reconciliar solo si el server confirmó
-                if (r.status === 'ok') setTimeout(() => fetchSync(), 1200);
+                // Un movimiento que nunca subió no está en la planilla: es lo esperable.
+                noEstaba = r.encontradas === 0 && !fallida;
+                setTimeout(() => fetchSync(), 1200);
             }
-            return true;
+            const i = _ubicarTx(tx);
+            if (i !== -1) TRANSACTIONS.splice(i, 1);
+            _refrescarTodo();
+            if (noEstaba) _toast('⚠️ No se encontró esa fila en la planilla', true);
+            return !noEstaba;
         }
 
         async function updateTxFromSheet(tx, changes) {
@@ -3142,8 +3409,9 @@
                 _toast('⏳ Esperá a que termine de sincronizar', true);
                 return false;
             }
-            const signature = _txSignature(tx);
-            const uid = tx.u || tx._uid || '';
+            const idx = _ubicarTx(tx);
+            if (idx === -1) { _toast('Ese movimiento ya no está.', true); return false; }
+            tx = TRANSACTIONS[idx];
             // La marca de la extracción dice que esa plata vino del negocio: si
             // el texto nuevo la borra, se vuelve a poner. Sin ella, al ocultar
             // el negocio el retiro pasaba a contarse como ingreso del hogar.
@@ -3151,21 +3419,24 @@
                 && !String(changes.desc || '').includes(MARCA_EXTRACCION)) {
                 changes.desc = _conMarcaExtraccion(changes.desc);
             }
-            // Aplicar cambios locales primero
-            Object.keys(changes).forEach(k => { tx[k] = changes[k]; });
-            processHistory();
-            if (!IS_DEMO) localStorage.setItem('FINANZAS_CACHE', JSON.stringify(TRANSACTIONS));
-            _rerenderActiveView();
-
             if (conector) {
-                const r = await conector.editar({ uid: uid, firma: signature }, changes);
-                if (r.status === 'ok' && r.encontradas === 0) {
-                    _toast('⚠️ No se encontró esa fila en el sheet', true);
-                } else if (r.status !== 'ok') {
-                    _toast('⚠️ No se pudo editar en el sheet: ' + (r.error || ''), true);
+                const r = await _cambiando(conector.editar({ uid: tx.u || tx._uid || '', firma: _txSignature(tx) }, changes));
+                setTimeout(() => fetchSync(), 1200);
+                if (r.status !== 'ok') {
+                    _toast('⚠️ No se guardó el cambio: ' + _porQueNo(r), true);
+                    return false;
                 }
-                if (r.status === 'ok') setTimeout(() => fetchSync(), 1200);
+                const fallida = _esFallida(tx);
+                if (r.encontradas === 0 && !fallida) {
+                    _toast('⚠️ No se encontró esa fila en la planilla', true);
+                    return false;
+                }
+                // Si todavía no había subido, lo que se reintenta es la versión nueva.
+                if (fallida && tx._uid) _editarFallida(tx._uid, changes);
             }
+            const i = _ubicarTx(tx);
+            if (i !== -1) Object.assign(TRANSACTIONS[i], changes);
+            _refrescarTodo();
             return true;
         }
 
@@ -3285,11 +3556,25 @@
                 closeTxActions();
                 return;
             }
+            const listo = _fichaOcupada('Guardando…');
             const ok = await updateTxFromSheet(tx, changes);
-            if (ok) {
-                _toast('✓ Actualizada');
-                closeTxActions();
-            }
+            listo();
+            // Si no se guardó, la ficha queda abierta con lo escrito.
+            if (ok) _toast('✓ Actualizada');
+            if (_txActionsCurrent === tx && (ok || _ubicarTx(tx) === -1)) closeTxActions();
+        }
+
+        // Mientras la planilla contesta, los botones de la ficha no responden.
+        function _fichaOcupada(texto) {
+            const botones = [...document.querySelectorAll('#txActionsBody button')];
+            const principal = botones[botones.length - 1];
+            const antes = principal ? principal.innerHTML : '';
+            botones.forEach(b => { b.disabled = true; });
+            if (principal) principal.textContent = texto;
+            return () => {
+                botones.forEach(b => { b.disabled = false; });
+                if (principal) principal.innerHTML = antes;
+            };
         }
 
         async function _txActionsDeleteConfirm() {
@@ -3303,11 +3588,11 @@
                 danger: true
             });
             if (!ok1) return;
+            const listo = _fichaOcupada('Eliminando…');
             const ok = await deleteTxFromSheet(tx);
-            if (ok) {
-                _toast('🗑 Eliminada');
-                closeTxActions();
-            }
+            listo();
+            if (ok) _toast('🗑 Eliminada');
+            if (_txActionsCurrent === tx && (ok || _ubicarTx(tx) === -1)) closeTxActions();
         }
 
         /* --- Compartir config via QR --- */
@@ -3367,15 +3652,12 @@
                 const seguro = await uiConfirm(
                     'Este dispositivo deja de ver tu planilla y pasa a mostrar la demo, con datos inventados. '
                     + 'Lo que ya subió sigue en la planilla. Para volver hace falta el QR de otro dispositivo, o la URL y el token.'
-                    + (sinSubir ? `\n\n⚠️ Hay ${sinSubir} sin subir.` : ''),
+                    + (sinSubir ? `\n\n⚠️ Hay ${sinSubir} sin subir: quedan guardados en este dispositivo y suben cuando lo vuelvas a conectar.` : ''),
                     { title: '¿Desconectar la planilla?', okLabel: 'Desconectar', danger: true });
                 if (!seguro) return;
-                _anotarOrigenCacheViejo();
                 localStorage.setItem('FINANZAS_DEMO_A_PROPOSITO', new Date().toISOString());
                 localStorage.removeItem('FINANZAS_CONECTADA');
-                localStorage.removeItem('FINANZAS_API_URL');
-                localStorage.removeItem('FINANZAS_API_TOKEN');
-                localStorage.removeItem('FINANZAS_CACHE');
+                _cambiarPlanilla('', '');
                 await uiAlert('Modo demo activado. Recargando...', 'Listo');
                 location.reload();
                 return;
@@ -3399,12 +3681,55 @@
                     + 'dispositivo" desde un teléfono que ya funcione.', 'Ese no es el token');
                 return;
             }
-            _anotarOrigenCacheViejo();
-            localStorage.setItem('FINANZAS_API_URL', input.trim());
-            if (tok.trim()) localStorage.setItem('FINANZAS_API_TOKEN', tok.trim());
-            else localStorage.removeItem('FINANZAS_API_TOKEN');
+            let llevar = false;
+            if (currentUrl && input.trim() !== currentUrl && pendientesLocales().length) {
+                const que = await _preguntarPendientes(pendientesLocales().length);
+                if (que === null) return;
+                llevar = que === 'llevar';
+            }
+            _cambiarPlanilla(input.trim(), tok.trim(), llevar);
+            if (!tok.trim()) localStorage.removeItem('FINANZAS_API_TOKEN');
             localStorage.removeItem('FINANZAS_CACHE');
             await uiAlert('API guardada. Recargando...', 'Listo');
+            location.reload();
+        }
+
+        // Hay movimientos sin subir y el dispositivo va a pasar a otra dirección.
+        function _preguntarPendientes(n) {
+            return _uiDialogOpen({
+                title: n === 1 ? 'Hay un movimiento sin subir' : `Hay ${n} movimientos sin subir`,
+                message: 'Se cargaron para la planilla que este dispositivo usa hoy.\n\n'
+                    + 'Si la nueva es otra planilla, quedan guardados acá y suben cuando vuelvas a la de hoy.',
+                columna: true,
+                buttons: [
+                    { label: 'Es otra planilla: guardarlos aparte', value: 'aparte', primary: true },
+                    { label: 'Es la misma, con otra dirección: llevarlos', value: 'llevar' },
+                    { label: 'Cancelar', value: null }
+                ]
+            });
+        }
+
+        /* Se abrió un link que trae otra planilla. Antes cambiaba sin decir
+         * nada: alcanzaba con tocar un link ajeno para dejar de ver la propia. */
+        async function _preguntarPorLink() {
+            const link = LINK_A_CONFIRMAR;
+            LINK_A_CONFIRMAR = null;
+            if (!link) return;
+            const cambiar = await _uiDialogOpen({
+                title: 'Este link es de otra planilla',
+                message: 'Este dispositivo ya está conectado a una planilla. Si cambiás, vas a ver y cargar los movimientos de la otra.\n\n'
+                    + 'La de hoy no se borra. Para volver hace falta su QR, o su URL y su token.',
+                columna: true,
+                buttons: [
+                    { label: 'Seguir con la mía', value: false, primary: true },
+                    { label: 'Cambiar de planilla', value: true }
+                ]
+            });
+            if (!cambiar) return;
+            const n = pendientesLocales().length;
+            const que = n ? await _preguntarPendientes(n) : 'aparte';
+            if (que === null) return;
+            _cambiarPlanilla(link.api, link.token, que === 'llevar');
             location.reload();
         }
 
@@ -3436,13 +3761,16 @@
         }
 
         /* --- Modal helpers: focus trap, Escape, retorno de foco --- */
-        // Track del último botón que abrió un modal para devolverle el foco al cerrar
-        let _modalLastFocus = null;
+        // Cada modal abierto recuerda a quién devolverle el foco. Es una pila: la
+        // confirmación de «Eliminar» se abre encima de la ficha.
         let _modalCurrentEl = null;
 
         function openModalA11y(modalEl, lastFocusEl) {
-            _modalLastFocus = lastFocusEl || document.activeElement;
+            if (!_modales.some(m => m.el === modalEl)) {
+                _modales.push({ el: modalEl, foco: lastFocusEl || document.activeElement });
+            }
             _modalCurrentEl = modalEl;
+            _ajustarHistorial();
             modalEl.classList.add('open');
             // Foco al primer elemento focuseable
             setTimeout(() => {
@@ -3453,17 +3781,18 @@
 
         function closeModalA11y(modalEl) {
             modalEl.classList.remove('open');
-            _modalCurrentEl = null;
-            if (_modalLastFocus && _modalLastFocus.focus) {
-                _modalLastFocus.focus();
-                _modalLastFocus = null;
-            }
+            const i = _modales.findIndex(m => m.el === modalEl);
+            const foco = i === -1 ? null : _modales.splice(i, 1)[0].foco;
+            _modalCurrentEl = _modales.length ? _modales[_modales.length - 1].el : null;
+            _ajustarHistorial();
+            if (foco && foco.focus) foco.focus();
         }
 
         /* --- UI Dialog helpers (reemplazo de alert/confirm/prompt nativos) --- */
         // Stack para soportar diálogos anidados (ej: confirm adentro de otro modal)
         let _uiDialogStack = [];
         let _uiDialogResolver = null;
+        let _uiDialogOpts = null;
 
         function _uiDialogClose(result) {
             const modal = document.getElementById('uiDialogModal');
@@ -3473,7 +3802,9 @@
             // Si hay un diálogo previo en el stack, restaurarlo
             if (_uiDialogStack.length > 0) {
                 const prev = _uiDialogStack.pop();
-                setTimeout(() => _uiDialogRender(prev), 150);
+                _uiDialogResolver = prev.resolver;
+                _uiDialogOpts = prev.opts;
+                setTimeout(() => _uiDialogRender(prev.opts), 150);
             }
             if (resolver) resolver(result);
         }
@@ -3574,11 +3905,17 @@
         function _uiDialogOpen(opts) {
             return new Promise((resolve) => {
                 // Si ya hay un diálogo abierto, apilar el actual y mostrar el nuevo
+                // (con lo que ya se hubiera escrito). Antes se guardaba solo a
+                // quién contestarle: el de abajo volvía vacío y no se resolvía.
                 if (_uiDialogResolver) {
-                    _uiDialogStack.push({ _pending: _uiDialogResolver });
-                    _uiDialogResolver = null;
+                    const inputs = (_uiDialogOpts.inputs || []).map((inp, i) => {
+                        const el = document.getElementById('uiDialogInput' + i);
+                        return el ? { ...inp, value: el.value } : inp;
+                    });
+                    _uiDialogStack.push({ resolver: _uiDialogResolver, opts: { ..._uiDialogOpts, inputs } });
                 }
                 _uiDialogResolver = resolve;
+                _uiDialogOpts = opts;
                 _uiDialogRender(opts);
             });
         }
@@ -3628,11 +3965,7 @@
             if (!_modalCurrentEl) return;
             if (e.key === 'Escape') {
                 e.preventDefault();
-                // Cada modal sabe cómo cerrarse
-                if (_modalCurrentEl.id === 'catModal') closeModal();
-                else if (_modalCurrentEl.id === 'qrModal') closeQrModal();
-                else if (_modalCurrentEl.id === 'txActionsModal') closeTxActions();
-                else if (_modalCurrentEl.id === 'uiDialogModal') _uiDialogClose(null);
+                _cerrarModalDeArriba();
                 return;
             }
             if (e.key === 'Tab') {
@@ -3778,7 +4111,9 @@
             updatePendingIndicator();
             _reanudarSync();
             fetchData();
+            _ajustarHistorial();   // tras recargar, el historial puede venir de antes
             if (IS_DEMO) _avisarDemo();
+            else if (LINK_A_CONFIRMAR) _preguntarPorLink();
         });
         function processHistory() {
             HISTORY_MAP = {};
@@ -3806,7 +4141,32 @@
         async function openTrends() { await fetchData(); navigate('trendsView'); }
         async function openMarDePan() { if (!negocioActivo()) return; await fetchData(); navigate('marDePanView'); }
         async function openHogar() { await fetchData(); navigate('hogarView'); }
-        function openConfig() { navigate('configView'); renderConfig(); }
+        function openConfig() { _configBase = _fotoConfig(); navigate('configView'); }
+
+        /* Lo que se edita en ⚙️ no vale hasta tocar «Guardar». Salir sin
+         * guardar perdía los cambios sin decir nada. `_configBase` es cómo
+         * estaba la config al entrar; null, si ⚙️ está cerrada. */
+        let _configBase = null;
+        function _fotoConfig() { return JSON.stringify([SCHEMA, ALIASES]); }
+        function _configSucia() { return _configBase !== null && _fotoConfig() !== _configBase; }
+        async function _salirDeConfig() {
+            const que = await _uiDialogOpen({
+                title: 'Hay cambios sin guardar',
+                message: 'Cambiaste categorías o alias y todavía no se guardaron.',
+                columna: true,
+                buttons: [
+                    { label: 'Guardar', value: 'guardar', primary: true },
+                    { label: 'Descartar los cambios', value: 'descartar', danger: true },
+                    { label: 'Seguir editando', value: null }
+                ]
+            });
+            if (que === 'guardar') await saveConfig();
+            else if (que === 'descartar') {
+                [SCHEMA, ALIASES] = JSON.parse(_configBase);
+                aplicarModulos();
+            }
+            if (que && !_configSucia()) _popNav();
+        }
 
         // HISTORY
         let histChart = null;
@@ -4292,8 +4652,10 @@
         function successEffects() {
             const t = document.getElementById('toast'); t.innerText = QUOTES[Math.floor(Math.random() * QUOTES.length)];
             t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 4000);
-            document.getElementById('sfx-success').play().catch(e => { });
-            confetti({ particleCount: 100, spread: 70, origin: { y: 0.6 } });
+            try {
+                document.getElementById('sfx-success').play().catch(e => { });
+                confetti({ particleCount: 100, spread: 70, origin: { y: 0.6 } });
+            } catch (e) { console.warn('Sin festejo:', e); }
         }
 
         /* --- SEARCH (fuzzy) --- */
@@ -4702,23 +5064,22 @@
             showLoader();
             try {
                 const r1 = await saveConfigToSheet('schema', SCHEMA);
-                const r2 = await saveConfigToSheet('aliases', ALIASES);
+                const r2 = r1 && r1.status !== 'ok' ? r1 : await saveConfigToSheet('aliases', ALIASES);
+                // Si algo no subió, sigue siendo un borrador. Antes se daba por
+                // guardado en este dispositivo y la próxima lectura lo pisaba.
+                const noSubio = [r1, r2].find(r => r && r.status && r.status !== 'ok');
+                if (noSubio) {
+                    hideLoader();
+                    await uiAlert('No se guardó: ' + _porQueNo(noSubio) + ' Tus cambios siguen acá, sin guardar.',
+                        'No se pudo guardar');
+                    return;
+                }
+                if (_configBase !== null) _configBase = _fotoConfig();
                 _negocioConfirmado = negocioActivo();   // lo guardado pasa a ser lo confirmado
                 // Re-procesar con nuevas categorías/aliases
                 processHistory();
                 aplicarModulos();
                 hideLoader();
-                // Si algo no subió, decirlo. Antes se mostraba "Configuración
-                // guardada" igual, pisando el aviso de fallo: el usuario creía
-                // que había sincronizado cuando solo quedó en este dispositivo.
-                const falló = [r1, r2].some(r => r && r.status && r.status !== 'ok');
-                if (falló) {
-                    await uiAlert(
-                        'Se guardó en este dispositivo, pero no se pudo subir al servidor. '
-                        + 'Los otros dispositivos todavía no la ven. Probá de nuevo con 🔄.',
-                        'Guardado solo local');
-                    return;
-                }
                 if (conector) _avisoConfigDado = false;   // la config del sheet ya está sana
                 const t = document.getElementById('toast');
                 t.innerText = 'Configuración guardada';
@@ -5232,6 +5593,18 @@
                     + (fallidas ? ` — ${enCola} en cola, ${fallidas} con error` : '');
                 est.style.color = 'var(--warning)';
             }
+
+            // Lo que se cargó para otra planilla y no llegó a subir.
+            const aparte = Object.keys(localStorage).filter(k => k.startsWith(APARTE) && k !== APARTE + API_URL)
+                .reduce((n, k) => {
+                    try {
+                        const g = JSON.parse(localStorage.getItem(k));
+                        return n + ['FINANZAS_PENDING', 'FINANZAS_FAILED'].flatMap(c => JSON.parse(g[c] || '[]'))
+                            .reduce((m, i) => m + (i.txs || []).length, 0);
+                    } catch (e) { return n; }
+                }, 0);
+            if (aparte) est.innerHTML += `<div style="color:#444; margin-top:6px;">📦 ${aparte} sin subir de otra planilla. `
+                + (aparte === 1 ? 'Sube' : 'Suben') + ' cuando este dispositivo vuelva a conectarse a ella.</div>';
 
             det.innerHTML = p.length
                 ? p.slice(0, 40).map(t => {

@@ -165,6 +165,9 @@ const VOLVER_A_LA_APP = () => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => estado === 'hidden' });
     document.dispatchEvent(new Event('visibilitychange'));
   };
+  // Con una lectura reciente, para mirar solo el reintento: si no, la app además
+  // vuelve a leer la planilla (eso lo prueba confianza-test.js).
+  if (typeof _lecturaFallo !== 'undefined') { _lecturaFallo = false; localStorage.setItem('FINANZAS_LEIDA_A', String(Date.now())); }
   poner('hidden');
   poner('visible');
 };

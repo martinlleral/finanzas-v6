@@ -619,9 +619,11 @@ const CASOS = [
     const page = await ctx.newPage();
     await page.addInitScript(({ api, filas, cache, origen, cfg, lecturaFalla, liberar, qrDesde }) => {
       if (cfg) localStorage.setItem('FINANZAS_CFG::' + cfg.url, JSON.stringify({ schema: cfg.schema, aliases: cfg.aliases || {} }));
-      if (api) { localStorage.setItem('FINANZAS_API_URL', qrDesde || api); localStorage.setItem('FINANZAS_API_TOKEN', 'tok'); }
-      if (cache) localStorage.setItem('FINANZAS_SCHEMA', JSON.stringify(cache));
-      if (origen) localStorage.setItem('FINANZAS_SCHEMA_ORIGEN', origen);
+      // Una sola vez: cambiar de planilla recarga, y volver a sembrar deshacía el cambio.
+      const primera = !sessionStorage.__sembrado; sessionStorage.__sembrado = 1;
+      if (api && primera) { localStorage.setItem('FINANZAS_API_URL', qrDesde || api); localStorage.setItem('FINANZAS_API_TOKEN', 'tok'); }
+      if (cache && primera) localStorage.setItem('FINANZAS_SCHEMA', JSON.stringify(cache));
+      if (origen && primera) localStorage.setItem('FINANZAS_SCHEMA_ORIGEN', origen);
       window.__filas = filas; window.__dejarSincronizar = !cache || liberar;   // con cache, la sync se libera a mano
       window.__posts = [];
       window.fetch = async (u, o) => {
@@ -659,6 +661,10 @@ const CASOS = [
     // QR de la nueva: el que cambia de planilla es el arranque de la app.
     await page.goto(caso.qrDesde ? file + '?api=' + encodeURIComponent(API) + '&token=tok' : file, { waitUntil: 'load' });
     await page.waitForTimeout(600);
+    if (caso.qrDesde) {   // desde la v7.11 el link de otra planilla pregunta antes de cambiar
+      await page.locator('#uiDialogActions button', { hasText: 'Cambiar de planilla' }).click({ timeout: 1500 }).catch(() => {});
+      await page.waitForTimeout(700);
+    }
     let fallas = [];
     if (caso.antes) {
       const e0 = await page.evaluate(ESTADO);
