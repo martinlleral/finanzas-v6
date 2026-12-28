@@ -25,7 +25,7 @@
  * y con los avisos apagados (un mutante que devuelve la lista vacía) fallan los
  * tres escenarios por cobertura: es la mitad que hace que el léxico pueda fallar.
  */
-const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
+const { chromium } = require('./_playwright');
 const fs = require('fs');
 const path = require('path');
 

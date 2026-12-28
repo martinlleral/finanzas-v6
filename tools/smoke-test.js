@@ -7,7 +7,7 @@
  *    elegir categoría, confirmar, guardar, y que no explote nada.
  * 3) Verifica el guard anti-doble-tap y las funciones nuevas de config.
  */
-const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
+const { chromium } = require('./_playwright');
 const path = require('path');
 
 (async () => {
@@ -101,7 +101,22 @@ const path = require('path');
     return out;
   });
 
-  await page.screenshot({ path: 'shot-375-home.png' });
+  // La foto del repo se renueva solo a pedido: node tools/smoke-test.js index.html --foto
+  if (process.argv.includes('--foto')) await page.screenshot({ path: 'shot-375-home.png' });
   await browser.close();
   console.log(JSON.stringify({ calib, flujo, unit, errores }, null, 2));
+
+  // Sin esto, el script imprimía los números y salía bien aunque estuvieran mal.
+  const fallas = [];
+  const debe = (ok, que) => { if (!ok) fallas.push(que); };
+  debe(Math.abs(calib.coefMedido - 0.59) <= 0.02, 'el ancho del dígito cambió: volver a medir el 0.62 del clamp()');
+  debe(String(flujo.montoTipeado).replace(/\D/g, '') === '1234567', 'el monto tipeado');
+  debe(flujo.amtChars === String(String(flujo.montoTipeado).length), '--amt-chars no coincide con lo que se ve');
+  ['montoEntraEnPantalla', 'modalCategoriasAbierto', 'llegoAConfirm', 'saveBtnRehabilitado'].forEach(k => debe(flujo[k] === true, k));
+  debe(flujo.txsAgregadasConDobleTap === 1, 'el doble toque agregó ' + flujo.txsAgregadasConDobleTap);
+  debe(flujo.montoReseteado === '0', 'el monto no volvió a 0');
+  Object.entries(unit).forEach(([k, v]) => debe(k === 'b64Largo' || v === true, k + ': ' + v));
+  debe(errores.length === 0, errores.join(' | '));
+  console.log(fallas.length ? '❌ ' + fallas.join('\n❌ ') : '✅ smoke sin fallas');
+  process.exit(fallas.length ? 1 : 0);
 })();

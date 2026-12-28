@@ -15,7 +15,7 @@
  *
  * Contra el código anterior (07731e8) pasan 2 de 14: los dos controles.
  */
-const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
+const { chromium } = require('./_playwright');
 const path = require('path');
 
 const API = 'https://script.google.com/macros/s/PLANILLA/exec';

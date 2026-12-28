@@ -25,7 +25,7 @@
  *
  * Contra el código anterior (694640f) pasa 1 de 3: el control del mediodía.
  */
-const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
+const { chromium } = require('./_playwright');
 const fs = require('fs');
 const path = require('path');
 

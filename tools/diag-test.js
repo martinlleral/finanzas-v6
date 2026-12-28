@@ -10,8 +10,14 @@
  * Uso: node tools/diag-test.js index.html
  *
  * Contra el cliente v7.6 pasan 2 de 5.
+ *
+ * Los casos «ok sin confirmar el uid» y «describe la configuración» son de la
+ * fase 1 del conector (06/12/2026): pasan contra 07731e8 y cada uno falla contra
+ * el mutante que rompe lo suyo. Lo que el 🩺 manda al servidor (token,
+ * action, Content-Type) se mira en el caso base desde la revisión adversarial
+ * de la fase 1.
  */
-const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
+const { chromium } = require('./_playwright');
 const path = require('path');
 
 const ID = 'AKfycbxSECRETOSECRETOSECRETOSECRETOSECRETO';
@@ -21,7 +27,7 @@ const URL_SANA = 'https://script.google.com/macros/s/' + ID + '/exec';
 //   get:  'datos' | '404' | 'unauthorized'
 //   post: 'ok' | 'ok-duplica' | '404'
 const PREPARAR = ({ gets, posts }) => {
-  window.__gets = []; window.__posts = []; window.__filas = [];
+  window.__gets = []; window.__posts = []; window.__filas = []; window.__cts = [];
   const json = (o) => ({ ok: true, status: 200, redirected: true,
     url: 'https://script.googleusercontent.com/macros/echo?user_content_key=XYZ',
     headers: { get: () => 'application/json; charset=utf-8' },
@@ -41,8 +47,11 @@ const PREPARAR = ({ gets, posts }) => {
     }
     const body = JSON.parse(opt.body);
     window.__posts.push(body);
+    window.__cts.push(opt.headers ? opt.headers['Content-Type'] : undefined);
     const k = posts[window.__posts.length - 1] || posts[posts.length - 1];
     if (k === '404') return html404();
+    // Contesta ok sin escribir ni saltear el uid (un `{ok:true, written:0}`).
+    if (k === 'ok-sin-uid') return json({ ok: true, written: 0, writtenUids: [], skipped: [] });
     const ya = window.__filas.some(r => r.u === body.uid);
     if (ya && k !== 'ok-duplica') return json({ ok: true, written: 0, writtenUids: [], skipped: [body.uid] });
     window.__filas.push({ d: body.date, t: body.type, c: body.category, u: body.uid });
@@ -57,10 +66,17 @@ const CASOS = [
   {
     nombre: 'Servidor sano → las tres en ✅',
     guion: { gets: ['datos'], posts: ['ok', 'ok'] },
-    ver: (t) => [
+    ver: (t, e) => [
       [/LECTURA: ✅/.test(t), 'la lectura tiene que dar ✅'],
       [/ESCRITURA: ok/.test(t), 'la escritura tiene que dar ok'],
       [/IDEMPOTENCIA: ✅/.test(t), 'el reenvío salteado tiene que dar ✅'],
+      // Lo que sale al servidor es lo de siempre: si el 🩺 manda otra cosa
+      // que la app, prueba un camino que la app no usa.
+      [e.urlsGet.length === 1 && e.urlsGet[0] === URL_SANA + '?action=getRawData&token=test',
+       'la lectura tiene que ir con action y token (' + e.urlsGet.join(' ') + ')'],
+      [e.tokensPost.join() === 'test,test', 'los dos envíos llevan el token (' + e.tokensPost.join() + ')'],
+      [e.cts.join() === 'text/plain;charset=utf-8,text/plain;charset=utf-8',
+       'los envíos van como text/plain, sin preflight (' + e.cts.join() + ')'],
     ],
     porque: 'El caso base: si esto no da tres ✅, el diagnóstico no sirve de referencia.',
   },
@@ -96,6 +112,26 @@ const CASOS = [
     porque: '"Respuesta ilegible (404)" no alcanza para saber si lo roto es la URL, la publicación o los datos.',
   },
   {
+    nombre: 'El servidor dice ok sin confirmar el uid → el 🩺 dice que por eso se traba la cola',
+    guion: { gets: ['datos'], posts: ['ok-sin-uid', 'ok-sin-uid'] },
+    ver: (t) => [
+      [/¿confirma el uid\?: ❌/.test(t), 'tiene que decir que el servidor no confirmó el uid'],
+      [!/¿confirma el uid\?: ✅/.test(t), 'no puede dar ✅ si el uid no volvió'],
+    ],
+    porque: 'Es la causa de una cola trabada con el servidor «andando»: un ok sin el uid no saca nada de la cola.',
+  },
+  {
+    nombre: 'Describe la configuración antes de probar: servidor, forma de la URL y token',
+    guion: { gets: ['datos'], posts: ['ok', 'ok'] },
+    ver: (t) => [
+      [/servidor configurado: sí/.test(t), 'tiene que decir que hay servidor'],
+      [/forma de la URL: script\.google\.com\/macros\/s\/<id de \d+>\/exec/.test(t), 'tiene que mostrar la forma de la URL sin el id'],
+      [/token configurado: sí \(4 chars\)/.test(t), 'tiene que decir que hay token y su largo, no el token'],
+      [t.indexOf('SECRETO') === -1, 'no puede filtrar el id de la URL'],
+    ],
+    porque: 'Un diagnóstico pegado en un chat tiene que separar «no hay servidor» de «hay servidor y falla», sin regalar la llave.',
+  },
+  {
     nombre: 'Dos toques seguidos al botón → una sola corrida',
     guion: { gets: ['datos'], posts: ['ok', 'ok'] },
     dobleToque: true,
@@ -127,7 +163,9 @@ const CASOS = [
       await a; if (b) await b;
     }, !!caso.dobleToque);
     const e = await page.evaluate(() => ({ texto: window.__diag.join('\n'), gets: window.__gets.length,
-                                           posts: window.__posts.length, filas: window.__filas.length }));
+                                           posts: window.__posts.length, filas: window.__filas.length,
+                                           urlsGet: window.__gets, cts: window.__cts,
+                                           tokensPost: window.__posts.map(b => String(b.token)) }));
     const fallas = caso.ver(e.texto, e).filter(([ok]) => !ok).map(([, msg]) => msg);
     console.log(`${fallas.length ? '❌' : '✅'} ${caso.nombre}`);
     console.log(`   ${caso.porque}`);

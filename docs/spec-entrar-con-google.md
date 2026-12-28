@@ -1,8 +1,9 @@
 # Spec · «Entrar con Google» (camino B)
 
-> **Estado (27/11/2026): borrador para revisar. No hay código.** Lo que define
-> este documento se construye recién si pasan las dos pruebas de la sección 2.
-> Mientras tanto la app sigue funcionando con Apps Script, como hoy.
+> **Estado (07/12/2026): la prueba 2 pasó con un arreglo (2.4); falta la prueba 1.**
+> La fase 1 (sacar el conector, sección 13) está hecha en una rama, sin publicar.
+> El resto se construye recién si pasa la prueba 1. Mientras tanto la app sigue
+> funcionando con Apps Script, como hoy.
 >
 > **Para quién:** la sesión o la persona que lo construya, y quien mire el repo
 > para entender por qué la app hace lo que hace. Los pasos concretos de la
@@ -150,6 +151,21 @@ Si P1 o P2 pierden filas, no se escribe directo: vuelve la opción A.
 > H (4.3, paso 4) detectó las 3 pérdidas de la corrida que lo midió, pero no la
 > fila que `cierre.py` pisó en A–G. Por esta regla corresponde la opción A;
 > decisión pendiente.
+>
+> **Decisión (06/12/2026).** El dueño eligió seguir con B **con un arreglo, a
+> prueba**: confirmar leyendo la fila entera (4.3, paso 4) y que `cierre.py` corra
+> con los teléfonos quietos (4.2, T5). Lo decide una «P2 bis» con criterios
+> fijados antes de correr: si una sola fila confirmada se pierde después, vuelve A.
+>
+> **Resultado de la P2 bis (06–07/12/2026): pasa.** Hubo 8 corridas de 2 y 3
+> escritores, con 1000 movimientos en total. El control se disparó en 7 de las 8
+> corridas: 19 movimientos con HTTP 200 no estaban al confirmar, que es lo que sin
+> el arreglo se perdía. Los 19 se repararon en la segunda ronda. No hubo ninguna
+> fila confirmada que después se perdiera, ni duplicadas, ni sin confirmar.
+> **Lo que no mide:** fue una sola cuenta de servicio, que comparte el cupo entre
+> los escritores, y no teléfonos de cuentas distintas. Además, la muestra de
+> choques es chica: 22 contando la P2, y ninguno se escapó, pero con esa muestra
+> no se descarta que alguno se escape. B sigue dependiendo de la prueba 1.
 
 ## 3. El conector: la sincronización en un solo lugar
 
@@ -238,7 +254,7 @@ uid repetido solo puede venir del mismo dispositivo.
 | T2 | Dos pestañas del mismo navegador drenan la cola | El mismo uid, dos veces | `navigator.locks`, como hoy |
 | T3 | Dos teléfonos agregan a la vez | Son uid distintos: no hay duplicado. El riesgo es que una fila pise a la otra | `AppendCells` resuelve dónde escribir en el servidor de Google, en un pedido atómico. Se mide en la prueba 2 (P1, P2) |
 | T4 | Editar o borrar después de que algo corrió las filas: otro borrado, alguien que ordena la planilla, un script de limpieza | La API direcciona por posición: se edita o se borra **otro** movimiento, sin error | Foto, verificación y reparación (4.4) |
-| T5 | Escritores externos al mismo tiempo (`cierre.py`, los scripts de `server/`) | Como T3 y T4 | Como T3 y T4. Los scripts que tocan filas por posición siguen corriendo con los teléfonos quietos, como hoy |
+| T5 | Escritores externos al mismo tiempo (`cierre.py`, los scripts de `server/`) | Como T3 y T4. Además, `cierre.py` puede pisar A–G de una fila del teléfono y dejar su uid en la H (prueba 2) | **Todos** los scripts que escriben en la planilla, `cierre.py` incluido, corren con los teléfonos quietos, como ya hacen los que tocan filas por posición |
 
 ### 4.3 Agregar
 
@@ -251,8 +267,12 @@ uid repetido solo puede venir del mismo dispositivo.
    `AppendCellsRequest` con todas las filas. Google lo describe así: agrega las
    celdas después de la última fila con datos e inserta filas si hace falta.
    Cada celda va con su tipo (sección 5).
-4. **Confirmar leyendo:** volver a leer la columna H y confirmar cada uid. Lo
-   que no aparece queda en la cola como `transient`.
+4. **Confirmar leyendo la fila entera:** volver a leer A–I y confirmar que cada
+   uid está **y** que su fila es la que se mandó. Lo que no aparece, o aparece
+   distinto, vuelve a mirar antes (paso 2) y se escribe de nuevo; si no se
+   confirma, queda en la cola como `transient`. Leer solo la H no alcanza: en la
+   prueba 2 una escritura de `cierre.py` pisó A–G de una fila del teléfono y su
+   uid quedó en la H.
 5. **Esperar antes de reintentar.** Después de un corte por tiempo, el primer
    reintento espera al menos 15 s y vuelve a mirar la columna H antes de
    escribir. Cancelar un pedido del lado del navegador no cancela la escritura
@@ -282,9 +302,17 @@ La API de Sheets no tiene «escribí acá solo si esta fila sigue siendo X». Po
 4. **Verificar.** Volver a leer (S1). El borrado está bien si S1 es S0 sin esa
    fila. La edición está bien si la fila de ese uid tiene los cambios y todas
    las demás quedaron iguales.
-5. **Reparar.** Si no, se tocó otra fila. Con S0 se repone lo que se tocó por
-   error (se vuelve a agregar la fila borrada, con su uid, o se restauran las
-   celdas pisadas) y se reintenta desde el paso 1. Queda registrado para el 🩺.
+5. **Reparar, por posición.** Si no, se tocó otra fila. Un borrado saca la fila
+   que estaba en la posición `r` en ese momento. De las filas de S0 que faltan
+   en S1, solo pudo estar en `r` una que estaba en la posición `p` de la foto
+   con `p − r` entre 0 y la cantidad de filas faltantes que tenía arriba (las
+   borró otro antes). Si la propia está entre esas candidatas, el
+   borrado fue el correcto. Si hay una sola candidata y no es la propia, se
+   repone (se vuelve a agregar con su uid) y se reintenta desde el paso 1. Si
+   hay varias, no se repara solo: queda para el 🩺. En una edición, se
+   restauran las celdas pisadas. Queda registrado para el 🩺.
+   **No se repone «todo lo que falta»:** la prueba 2 (P4) mostró que esa regla
+   resucita la fila que borró otro teléfono.
 
 Cubre a una persona que ordena la planilla, a otro teléfono que borra y a los
 scripts. No cubre dos reparaciones que se crucen exactamente al mismo tiempo: se
@@ -308,6 +336,9 @@ tope que tiene el `.gs`). Un 429 es `transient`, con espera.
   app no lo cuenta dos veces. Un script que lee la planilla cruda sí lo cuenta,
   hasta que se limpie.
 - Dos reparaciones simultáneas sobre filas vecinas.
+- Dos dispositivos que borran **el mismo** movimiento a la vez pueden llevarse
+  también la fila de abajo, y los dos informan «ok» (prueba 2, P4d: 1 de 3
+  rondas). Pasa solo si dos personas borran lo mismo en el mismo segundo.
 - Que Google cambie cómo resuelve `AppendCells`. La prueba 2 queda en el repo
   para volver a correrla.
 
@@ -332,7 +363,7 @@ dice A–H: hay que corregirlo.
 
   | Columna | Se escribe como | Por qué |
   |---|---|---|
-  | A | número de serie de fecha, con formato de fecha | Con `RAW` quedaría como texto, y las filas de Apps Script y de `cierre.py` son fechas |
+  | A | número de serie de fecha, con formato de fecha **y patrón `yyyy-mm-dd`** | Con `RAW` quedaría como texto, y las filas de Apps Script y de `cierre.py` son fechas. Sin el patrón, `get_all_values()` (lo que leen los scripts) ve «27/11/2026» en vez de lo que ve en las filas de Apps Script (prueba 2, P5) |
   | B, C, D, F, G, H, I | texto (`stringValue`) | No se interpreta nunca: con `USER_ENTERED`, una descripción que empieza con `=` se volvería fórmula |
   | E | número (`numberValue`) | |
 
@@ -564,13 +595,13 @@ tiene que hacer fallar. Si no la hace fallar, el criterio no prueba nada.
 | CA10 | Dos planillas en el mismo navegador no mezclan categorías | `hogar-test`, con las claves por id de planilla | Caché único de config (la v7.7): se mezclan |
 | CA11 | La app pide solo `drive.file` | Un test que busca los alcances en el código, más la captura de J | Agregar `spreadsheets`: el test falla |
 | CA12 | Sin conexión y sin sesión se puede cargar, y al volver sube | `sesion-test` | — (es la conducta de hoy: tiene que seguir) |
-| CA13 | Mientras haya Apps Script, nada de lo de hoy se rompe | Las 8 suites de hoy, verdes, con el conector `appsscript` | — (es la línea de base: la v7.8 de hoy las pasa) |
+| CA13 | Mientras haya Apps Script, nada de lo de hoy se rompe | Las suites de hoy (10 al 06/12), verdes, con el conector `appsscript` | Mutantes del conector: cada método roto a propósito lo agarra alguna suite (fase 1) |
 | CA14 | Las pantallas nuevas no rompen el layout | `layout-harness` con login, selector, pastilla y ⚙️ nuevo: 0 fallas | Un monto de 9 dígitos con la pastilla visible (el caso de estrés de hoy) |
 | CA15 | El 🩺 de B no escribe en la planilla | `diag-test` del conector `sheets`: 0 pedidos de escritura | El 🩺 de hoy: escribe una fila |
 
 ## 12. Tests
 
-**Las 8 suites de hoy:**
+**Las suites de hoy** (eran 8 cuando se escribió esto; al 06/12 son 10: se sumaron `avisos-test.js` y `fecha-test.js`, que no tocan la sincronización):
 
 | Suite | Con B |
 |---|---|
@@ -615,7 +646,7 @@ CSS de layout. Cada suite nueva documenta cuántos casos pasa contra su control.
 | 0b | Prueba 1: sumarle G a K a la página, publicarla y correrla dos días | sesión + mantenedor + un hogar con iPhone | 2–3, más ~1 h de teléfono |
 | 0c | Prueba 2: el script de concurrencia sobre una planilla descartable | sesión | 1,5–2 |
 | — | **Decisión: sí, sí con fricción, o no** | dueño | — |
-| 1 | Sacar el conector con Apps Script adentro, sin cambiar la conducta; las 8 suites verdes | sesión | 4–6 |
+| 1 | Sacar el conector con Apps Script adentro, sin cambiar la conducta; las suites verdes | sesión | 4–6 · **hecha el 06/12** en la rama `entrar-con-google` |
 | 2 | `conectorSheets`, el simulador, `sheets-test` y `concurrencia-test` | sesión | 6–9 |
 | 3 | La sesión de Google: entrar, renovar, la pastilla, el 401, el selector; `sesion-test` | sesión | 4–6 |
 | 4 | Instalación nueva, ⚙️ y 🩺 nuevos, página de privacidad, `ONBOARDING.md` | sesión | 4–6 |

@@ -17,6 +17,7 @@ Aplicación web de finanzas personales para registrar ingresos y egresos, con si
 - `docs/spec-entrar-con-google.md` — spec del camino B (la app escribe directo en la planilla, sin Apps Script). **Sin construir**: arranca por dos pruebas que deciden si se hace.
 - Vistas: home, historial, tendencias, Mar de Pan, hogar, config, mes, breakdown, sub, confirm
 - Modales: categorías, acciones de tx, diálogo, QR
+- `lib/`: librerías y tipografía de terceros, servidas por la propia app (versiones y origen en `lib/README.md`). **No volver a un CDN**: el 27/12/2026 jsDelivr rechazó a una casa entera.
 - Sin package.json — todo vanilla, sin build step
 
 ## Deploy
@@ -30,7 +31,7 @@ Aplicación web de finanzas personales para registrar ingresos y egresos, con si
   necesita backend para probarla
 - `SCHEMA`: configurable con categorías y subcategorías
 - **Módulos (fase A):** el negocio está activo solo si el esquema tiene su categoría (`negocioActivo()`). Una instancia nueva arranca con `SCHEMA_HOGAR` y no ve nada del negocio; la familiar lo tiene en su esquema sincronizado y no se migra. Todo lo que depende del módulo pregunta por esa función: la fase B (elegir módulos al empezar) entra por ahí.
-- **Esquema y alias se guardan por planilla y juntos**: `localStorage['FINANZAS_CFG::' + API_URL] = {schema, aliases}`, solo vía `_guardarConfigLocal()`. El mismo navegador puede usar dos planillas; con un caché único, las categorías de una terminaban subidas a la otra. `FINANZAS_SCHEMA`/`FINANZAS_ALIASES` son el formato viejo: se migran a la planilla conectada y se borran; antes de cambiar de planilla (QR, ⚙️), `_anotarOrigenCacheViejo()` anota de cuál eran para que no se migren a la nueva. Guardar la config exige `_esquemaConfirmado` (leída de esta planilla o de su caché).
+- **Esquema y alias se guardan por planilla y juntos**: `localStorage['FINANZAS_CFG::' + conector.clavePlanilla()] = {schema, aliases}` (con Apps Script, la clave es la URL), solo vía `_guardarConfigLocal()`. El mismo navegador puede usar dos planillas; con un caché único, las categorías de una terminaban subidas a la otra. `FINANZAS_SCHEMA`/`FINANZAS_ALIASES` son el formato viejo: se migran a la planilla conectada y se borran; antes de cambiar de planilla (QR, ⚙️), `_anotarOrigenCacheViejo()` anota de cuál eran para que no se migren a la nueva. Guardar la config exige `_esquemaConfirmado` (leída de esta planilla o de su caché).
 - **Una extracción se reconoce por la marca `Extracción→Hogar`** en la descripción, esté el módulo visible o no. El editor de movimientos no la deja borrar.
 - ⚠️ **`SCHEMA_DEMO` va con categorías genéricas de ejemplo.** Es el esquema que
   ve cualquiera que abra la demo: no poner ahí las categorías de una instancia
@@ -56,7 +57,8 @@ A Fecha | B Tipo | C Categoría | D Subcategoría | E Monto | F Descripción | G
 - Variables de layout en `:root`: `--pad-x` (padding lateral de las vistas) y `--sa-*` (safe-area del notch; valen 0px sin `viewport-fit=cover`).
 - `--amt-chars` la escribe `setAmountDisplay()` y la consume el `clamp()` de `.amount-display`. **Ese es el único lugar que puede escribir el monto en pantalla.**
 - El coeficiente `0.62` del clamp es el ancho de avance de un dígito en Outfit 300. **Si se cambia la tipografía, re-medirlo con Playwright**, no adivinarlo (medido 31/7/2026: 0.59).
-- Todo POST pasa por `apiPost()`, que usa `Content-Type: text/plain;charset=utf-8` **a propósito**: `application/json` no es CORS-safelisted y dispara un preflight que Apps Script no responde. Volver a `no-cors` reintroduce los duplicados.
+- **Toda conversación con donde viven los datos pasa por `conector`** (spec de B, §3): leer, agregar, editar, borrar, guardar la config y el 🩺. Hoy hay uno, `crearConectorAppsScript()`; B y C son otro conector con el mismo contrato (está escrito arriba de esa función). La cola, los reintentos, el buffer optimista y el dead-letter son de la app, no del conector. Sin destino configurado `conector` es `null`: es la demo (`IS_DEMO`). Lo que todavía lee `API_URL`/`API_TOKEN` directo es el ⚙️ de Apps Script (QR, «Cambiar URL», el estado del token) y la migración del caché viejo (`FINANZAS_SCHEMA_ORIGEN` se anota y se compara con la URL): se reemplaza en la fase 4. Hoy da lo mismo, porque la clave de Apps Script es la URL; un conector cuya clave no lo sea tiene que pasar esas comparaciones a `clavePlanilla()`.
+- Todo POST a Apps Script pasa por `apiPost(url, payload)` (lo llama solo su conector), que usa `Content-Type: text/plain;charset=utf-8` **a propósito**: `application/json` no es CORS-safelisted y dispara un preflight que Apps Script no responde. Volver a `no-cors` reintroduce los duplicados.
 - El `uid` **tiene que viajar al servidor** en cada POST. Es lo único que evita que un reintento escriba la fila dos veces.
 - La config se serializa con `jsonToB64`/`b64ToJson` (TextEncoder). **No usar `btoa` directo**: escribe latin-1, rompe los acentos y explota con un emoji.
 - Offline-first: funciona sin API configurada
@@ -77,12 +79,14 @@ Es seguro para el uso diario: escribe solo en esa pestaña, tiene un assert de q
 
 ## Tests (requieren `npm i -g playwright`)
 
+**`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. De a una:
+
 ```bash
-node tools/sync-test.js index.html          # motor de sincronización — 9/9
+node tools/sync-test.js index.html          # motor de sincronización — 15/15
 node tools/auth-test.js server/apps_script.gs     # autenticación — 11/11
 node tools/backend-test.js server/apps_script.gs  # backend contra hoja simulada — 29/29
-node tools/diag-test.js index.html          # el 🩺 de ⚙️ — 5/5
-node tools/hogar-test.js index.html         # módulos: modo hogar vs instancia familiar — 32/32
+node tools/diag-test.js index.html          # el 🩺 de ⚙️ — 7/7
+node tools/hogar-test.js index.html         # módulos: modo hogar vs instancia familiar — 33/33
 node tools/layout-harness.js index.html     # layout — 0 fallas de 105 mediciones
 node tools/smoke-test.js index.html         # flujo end-to-end + calibración tipográfica
 node tools/torta-test.js index.html         # colores de las tortas — 38/38
@@ -105,7 +109,9 @@ node tools/demo-test.js index.html          # la demo se anuncia y la desconexi�
 
 - **`demo-test.js`** cubre lo que pasa sin la dirección de la planilla: la demo se anuncia al abrir, un teléfono que estuvo conectado dice que perdió la conexión (`SE_DESCONECTO`), ⚙️ pregunta antes de desconectar, lo cargado en la demo se ofrece subir al reconectar (`_ofrecerHuerfanos`; antes se veía como cargado y no subía nunca) y la demo no nombra al negocio real. Contra `07731e8` pasa **2 de 14** (los dos controles). Los demás tests que abren la demo marcan `FINANZAS_DEMO_VISTA` para saltear el aviso.
 
-**Correr los once antes de tocar el motor de sync, la auth, el diagnóstico, los módulos, los avisos, las fechas o el CSS de layout.** Ojo: `smoke-test.js` y `layout-harness.js` regeneran `shot-375-home.png`; si no cambió nada visual, descartarlo con `git checkout -- shot-375-home.png`.
+**Mutantes del conector (fase 1, 06/12/2026):** se rompió a propósito cada método del conector (16 mutantes). Con las suites de antes se atrapaban 6: no miraban «ok sin el uid», el aviso del token, una lectura fallida leída como planilla vacía, que editar y borrar lleguen y avisen, la clave del caché de config ni dos líneas del 🩺. Se sumaron 8 casos (sync, hogar, diag) que pasan contra `07731e8` y matan a los 10 que sobrevivían. Después, la revisión adversarial encontró que ninguna suite miraba la forma de los pedidos (el token, la URL de lectura, el Content-Type): un caso en `sync-test` y otro en el caso base de `diag-test`, con 9 mutantes que sacan el token o mandan `application/json`. El arnés queda en `tools/mutantes-conector.py` (hoy 27 mutantes más un control que no rompe nada; 44 min medidos el 07/12). **El control corre primero: si falla, la corrida no vale y el arnés sale con 2 sin correr nada** (antes, con playwright ausente, todo salía «atrapado» y el resumen daba la cobertura completa). **Si se toca el conector, correrlo: tiene que atraparlos a todos (salida 0).**
+
+**Correr `tools/todos.sh` antes de publicar cualquier cambio.** `shot-375-home.png` se renueva solo a pedido: `node tools/smoke-test.js index.html --foto`.
 
 ## Seguridad: el token
 

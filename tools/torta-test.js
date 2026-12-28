@@ -19,7 +19,7 @@
  * caso 1 en los tres esquemas: Salud = Familia en el de un hogar nuevo,
  * Servicios = Salud = Indumentaria en el demo.
  */
-const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
+const { chromium } = require('./_playwright');
 const path = require('path');
 
 const archivo = path.resolve(process.argv[2] || 'index.html');

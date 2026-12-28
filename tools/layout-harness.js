@@ -9,7 +9,7 @@
  *
  * Uso: node tools/layout-harness.js <ruta-index.html> [etiqueta] > resultado.json
  */
-const { chromium } = require('/opt/homebrew/lib/node_modules/playwright');
+const { chromium } = require('./_playwright');
 const path = require('path');
 
 const VIEWPORTS = [
@@ -177,6 +177,12 @@ const CERRAR_MODALES = () => {
       numpadCortado: f.B && f.B.ok === false ? f.B.cutBy + 'px' : null,
       amountLeft: f.amountLeft,
     })),
-    detalle: resultados,
+    detalle: process.argv.includes('--detalle') ? resultados : undefined,
   }, null, 2));
+  // Menos mediciones que las esperadas también es una falla: una vista que no
+  // se encuentra se saltea, y «0 fallas de 0» no prueba nada.
+  if (fallas.length || resultados.length < 105) {
+    console.log(`❌ ${fallas.length} fallas de ${resultados.length} mediciones (se esperan 105 o más)`);
+    process.exit(1);
+  }
 })();
