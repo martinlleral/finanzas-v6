@@ -14,7 +14,9 @@ const ARCHIVO = path.resolve(process.argv[2] || 'index.html'), RAIZ = path.dirna
 const API = 'https://script.google.com/macros/s/PROPIA/exec';
 const espera = ms => new Promise(r => setTimeout(r, ms));
 // Una app colgada es una falla, no una espera infinita.
-const conTope = p => Promise.race([p, espera(25000).then(() => { throw new Error('no terminó en 25 s'); })]);
+// Las máquinas de GitHub dibujan más lento (WebKit, sin placa de video): se espera más, se exige lo mismo.
+const LENTO = +process.env.LENTO || 1;
+const conTope = p => Promise.race([p, espera(25000 * LENTO).then(() => { throw new Error(`no terminó en ${25 * LENTO} s`); })]);
 const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.woff2': 'font/woff2' };
 
 (async () => {
@@ -53,7 +55,7 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
       if (sinSW) delete Navigator.prototype.serviceWorker;
       if (!localStorage.FINANZAS_API_URL) { localStorage.FINANZAS_API_URL = api; localStorage.FINANZAS_API_TOKEN = 'tok'; }
     }, [API, !!sinSW]);
-    const page = await ctx.newPage(); page.setDefaultTimeout(4000);
+    const page = await ctx.newPage(); page.setDefaultTimeout(4000 * LENTO);
     page.errores = []; page.on('pageerror', e => page.errores.push(e.message));
     const abrir = async (q = '') => { try { await page.goto(url + q, { timeout: 12000 }); return true; } catch (e) { return false; } };
     const lista = () => page.evaluate(async () => {   // instalado y con la copia guardada
@@ -78,7 +80,7 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
     }],
     ['Sin señal, abre de cero, carga un gasto y lo sube al volver la señal', async x => {
       await x.abrir(); await x.lista(); await espera(300);
-      x.s.apagado = true; await x.page.close(); x.page = await x.ctx.newPage(); x.page.setDefaultTimeout(4000);
+      x.s.apagado = true; await x.page.close(); x.page = await x.ctx.newPage(); x.page.setDefaultTimeout(4000 * LENTO);
       const abrio = await x.page.goto(x.url).then(() => true, () => false);
       if (!abrio) return [[false, 'no abrió']];
       await espera(300);
@@ -164,7 +166,7 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
     await new Promise(r => planilla.listen(0, r));
     const b = await pw[motor].launch();
     try {
-      const c = await b.newContext(), p = await c.newPage(); p.setDefaultTimeout(4000);
+      const c = await b.newContext(), p = await c.newPage(); p.setDefaultTimeout(4000 * LENTO);
       await p.addInitScript(u => { localStorage.FINANZAS_API_URL = u; localStorage.FINANZAS_API_TOKEN = 't'; }, `http://localhost:${planilla.address().port}/exec`);
       await p.goto(x.url); await p.evaluate(() => navigator.serviceWorker.ready.then(() => 1)); await espera(400); await p.goto(x.url); await espera(300);
       const activo = await p.evaluate(() => !!navigator.serviceWorker.controller);

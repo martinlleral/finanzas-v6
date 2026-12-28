@@ -22,8 +22,12 @@ const http = require('http'), fs = require('fs'), path = require('path');
 const ARCHIVO = path.resolve(process.argv[2] || 'index.html');
 const API = 'https://script.google.com/macros/s/PROPIA/exec', OTRA = 'https://script.google.com/macros/s/OTRA/exec';
 const espera = ms => new Promise(r => setTimeout(r, ms));
+// Espera un hecho en vez de un tiempo; si no pasa, lo dice la comprobación que sigue.
+const hasta = async (cosa, ms = 3000) => { for (const fin = Date.now() + ms * LENTO; !cosa() && Date.now() < fin;) await espera(50); };
 // Una app colgada es una falla, no una espera infinita.
-const conTope = p => Promise.race([p, espera(25000).then(() => { throw new Error('no terminó en 25 s'); })]);
+// Las máquinas de GitHub dibujan más lento (WebKit, sin placa de video): se espera más, se exige lo mismo.
+const LENTO = +process.env.LENTO || 1;
+const conTope = p => Promise.race([p, espera(25000 * LENTO).then(() => { throw new Error(`no terminó en ${25 * LENTO} s`); })]);
 const FILA = { d: '2026-12-20', t: 'Egreso', c: 'Salud', s: 'Farmacia', a: 5000, desc: 'prueba', p: '', u: 'tx_a' };
 const PENDIENTE = { _uid: 'tx_v', d: '2026-12-20', t: 'Egreso', c: 'Salud', s: 'Farmacia', a: 100, desc: 'de la propia', p: '' };
 
@@ -85,7 +89,7 @@ const srv = http.createServer((q, r) => {
       if (api) { localStorage.FINANZAS_API_URL = api; localStorage.FINANZAS_API_TOKEN = 'tok-propio'; }
       Object.entries(g).forEach(([k, v]) => { localStorage[k] = typeof v === 'string' ? v : JSON.stringify(v); });
     }, [ls, api ? API : null]);
-    const page = await ctx.newPage(); page.setDefaultTimeout(3000);
+    const page = await ctx.newPage(); page.setDefaultTimeout(3000 * LENTO);
     page.errores = []; page.on('pageerror', e => page.errores.push(e.message));
     if (desdeAfuera) await page.goto('about:blank');
     await page.goto(BASE + ruta); await espera(500);
@@ -202,7 +206,7 @@ const srv = http.createServer((q, r) => {
       await page.evaluate(() => openConfig()); const panel = await page.evaluate(() => document.getElementById('cfgSyncEstado').innerText);
       await page.goto(BASE + '?api=' + encodeURIComponent(API) + '&token=tok-propio'); await espera(500);
       if (await dialogo(page)) await tocar(page, 'Cambiar de planilla');
-      await espera(1000);
+      await hasta(() => s.filas[API].some(f => f.u === 'tx_v'));
       return [[url === OTRA, 'tenía que cambiar'], [enOtra === 0, enOtra + ' envíos a la otra'], [/1 sin subir de otra planilla/.test(panel), 'el panel: ' + panel],
               [s.filas[API].some(f => f.u === 'tx_v'), 'al volver tiene que subir'],
               [!s.posts.some(p => (p.url === OTRA) !== (p.token === 'tok-otra')), 'cada planilla con su token']];
@@ -212,7 +216,7 @@ const srv = http.createServer((q, r) => {
       await page.evaluate(q => localStorage.setItem('FINANZAS_PENDING', q), JSON.stringify([{ id: 1, txs: [PENDIENTE], attempts: 0 }]));
       await page.goto(BASE + '?api=' + encodeURIComponent(OTRA) + '&token=tok-otra'); await espera(500);
       if (await dialogo(page)) { await tocar(page, 'Cambiar de planilla'); s.sinEnvio = false; await tocar(page, 'llevarlos'); }
-      await espera(900);
+      await hasta(() => s.filas[OTRA].some(f => f.u === 'tx_v'));
       return [[s.filas[OTRA].some(f => f.u === 'tx_v'), 'tiene que subir a la dirección nueva']];
     }],
     ['Control: un dispositivo sin planilla se conecta con el link, sin preguntas', async () => {
