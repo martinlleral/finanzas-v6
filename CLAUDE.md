@@ -57,6 +57,7 @@ A Fecha | B Tipo | C Categoría | D Subcategoría | E Monto | F Descripción | G
 - **El manifiesto no se ofrece en iPhone**: ahí el ícono conserva el link con el que se agregó, y con manifiesto arrancaría sin él, en la demo.
 - **Cero servidores ajenos**: ni letra, ni gráficos, ni sonido. `pwa-test.js` lo vigila.
 - **Primero la cola, después la pantalla.** En `submitFinal`, `enqueueSync` va antes de dibujar, guardar el caché o festejar: si algo de eso falla, el gasto ya está a salvo. Editar y borrar son al revés que antes: la pantalla cambia **cuando la planilla confirmó**, y si no confirmó se dice (`updateTxFromSheet`, `deleteTxFromSheet`).
+- **Que un envío llegue es la prueba de que hay señal**, no el evento `online`: con una VPN el navegador no lo dispara nunca (visto en un Android el 28/12/2026). Por eso `_drainQueue` vuelve a leer si la última lectura había fallado.
 - **Una lectura vieja no se aplica.** Todo lo que cambia la planilla desde la app pasa por `_cambiando()` o suma a `_cambios`; `fetchSync` descarta lo que se leyó antes de ese cambio.
 - **Lo pendiente es de su planilla.** Cambiar de planilla va siempre por `_cambiarPlanilla()`, que guarda aparte la cola de la anterior. Un link con otra planilla pregunta antes. Una página que quedó abierta con la planilla anterior (`_otraPlanilla()`) no escribe ni manda nada: se recarga.
 - **Recargar es `_recargar()`**, nunca `location.reload()`: un `history.go` pedido justo antes cancela la recarga y la app sigue con la planilla anterior (en WebKit, siempre).
@@ -101,7 +102,7 @@ node tools/torta-test.js index.html         # colores de las tortas — 38/38
 node tools/avisos-test.js index.html        # avisos del hogar en impersonal — 4/4
 node tools/fecha-test.js index.html         # la fecha de un gasto, en hora del teléfono — 3/3
 node tools/demo-test.js index.html          # la demo se anuncia y la desconexión no pierde gastos — 14/14
-node tools/confianza-test.js index.html     # lo que la app dice es cierto, y lo cargado llega — 35/35 (y con `--webkit`)
+node tools/confianza-test.js index.html     # lo que la app dice es cierto, y lo cargado llega — 37/37 (y con `--webkit`)
 node tools/pwa-test.js index.html           # abre sin señal, se instala y se actualiza sola — 17/17
 ```
 
@@ -117,7 +118,7 @@ node tools/pwa-test.js index.html           # abre sin señal, se instala y se a
 
 - **`avisos-test.js`** mira que los avisos del hogar hablen en impersonal («se gastó», «el patrimonio del hogar»). En un hogar de dos, «gastaste… Aflojá un toque» le llega a quien tenga el teléfono por un gasto que pudo hacer la otra persona. Dos mitades: todos los textos de `_computeInsightsInner` salvo los del negocio (que le hablan a quien lo lleva), y tres escenarios con fecha fija que disparan los avisos con verbo, con un chequeo de **qué** avisos aparecieron para que el léxico no pase solo. Contra `22baddd` pasa **0 de 4**; con los avisos apagados (un mutante), los tres escenarios fallan por cobertura.
 
-- **`confianza-test.js`** simula lo que pasa cuando algo sale mal: sin señal, sin un archivo, sin lugar, dos cosas a la vez, el botón atrás. Corre contra una planilla falsa que sobrevive a las recargas y maneja la app como una persona. `todos.sh` lo corre también en WebKit, el motor de iPhone. Contra `7eb4836` pasa **6 de 35**.
+- **`confianza-test.js`** simula lo que pasa cuando algo sale mal: sin señal, sin un archivo, sin lugar, dos cosas a la vez, el botón atrás. Corre contra una planilla falsa que sobrevive a las recargas y maneja la app como una persona. `todos.sh` lo corre también en WebKit, el motor de iPhone. Contra `7eb4836` pasa **6 de 37**.
 
 - **`demo-test.js`** cubre lo que pasa sin la dirección de la planilla: la demo se anuncia al abrir, un teléfono que estuvo conectado dice que perdió la conexión (`SE_DESCONECTO`), ⚙️ pregunta antes de desconectar, lo cargado en la demo se ofrece subir al reconectar (`_ofrecerHuerfanos`; antes se veía como cargado y no subía nunca) y la demo no nombra al negocio real. Contra `07731e8` pasa **2 de 14** (los dos controles). Los demás tests que abren la demo marcan `FINANZAS_DEMO_VISTA` para saltear el aviso.
 

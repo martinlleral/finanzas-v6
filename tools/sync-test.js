@@ -133,6 +133,9 @@ const CARGAR_TX = ({ desc, monto }) => {
   saveOptimisticTxs();
   TRANSACTIONS.push(tx);
   enqueueSync([tx]);
+  // Los casos comparan contra este: después de una lectura, la fila que está en
+  // pantalla es la de la planilla y trae su uid en `u`, no en `_uid`.
+  window.__uidCargado = tx._uid;
   return tx._uid;
 };
 
@@ -249,7 +252,7 @@ const CASOS = [
         const r = await updateTxFromSheet(tx, { desc: 'Niñera tarde', a: 9000 });
         const fila = window.__sheet[0] || {};
         return { editado: r, enPlanilla: fila.desc + ' $' + fila.a,
-                 editadoPorUid: window.__otras.some(o => o.action === 'updateTransaction' && o.uid === tx._uid) };
+                 editadoPorUid: window.__otras.some(o => o.action === 'updateTransaction' && o.uid === window.__uidCargado) };
       });
     },
     esperado: { filasEnSheet: 1, cola: 0 },
@@ -288,7 +291,7 @@ const CASOS = [
     pasos: async (page) => {
       await page.waitForTimeout(800);
       return page.evaluate(async () => {
-        const nin = TRANSACTIONS.find(t => t && t.desc === 'Niñera');
+        const uid = window.__uidCargado;
         // Un lote de dos (addTransactions), la lectura, editar, borrar y la config.
         const a = { _uid: _makeTxUid(), d: '2026-07-31', t: 'Egreso', c: 'HogarYVida',
                     s: 'Familia', a: 100, desc: 'Pan', p: '' };
@@ -299,7 +302,7 @@ const CASOS = [
         await processPendingQueue();
         await fetchSync();
         // fetchSync rearma TRANSACTIONS desde la planilla: se busca de nuevo por uid.
-        const hoy = () => TRANSACTIONS.find(t => t && (t.u || t._uid) === nin._uid);
+        const hoy = () => TRANSACTIONS.find(t => t && (t.u || t._uid) === uid);
         // Si no está (un alta sin uid, por ejemplo), el caso falla por sus valores, sin reventar la suite.
         if (hoy()) await updateTxFromSheet(hoy(), { desc: 'Niñera tarde' });
         if (hoy()) await deleteTxFromSheet(hoy());
@@ -321,13 +324,13 @@ const CASOS = [
           tokens: unicos(posts.map(p => String(p.body.token))).join(','),
           acciones: unicos(posts.map(p => p.body.action)).sort().join(','),
           alta: llaves(alta.body),
-          altaConSuUid: !!alta.body && alta.body.uid === nin._uid,
+          altaConSuUid: !!alta.body && alta.body.uid === uid,
           lote: llaves(lote.body) + ' · ' + ((lote.body && lote.body.txs) || []).map(llaves).join(' / '),
           loteConSusUid: !!lote.body && lote.body.txs.map(t => t.uid).join() === [a._uid, b._uid].join(),
           editar: llaves(editar.body) + ' · ' + JSON.stringify(editar.body && editar.body.changes),
           borrar: llaves(borrar.body),
-          editarYBorrarPorUid: !!editar.body && !!borrar.body && editar.body.uid === nin._uid
-                               && borrar.body.uid === nin._uid && !!editar.body.signature && !!borrar.body.signature,
+          editarYBorrarPorUid: !!editar.body && !!borrar.body && editar.body.uid === uid
+                               && borrar.body.uid === uid && !!editar.body.signature && !!borrar.body.signature,
           config: llaves(config.body) + ' · ' + (config.body ? config.body.category : ''),
         };
       });

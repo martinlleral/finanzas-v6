@@ -6,9 +6,10 @@
  * que no carga, dos cosas a la vez). Cada caso reproduce una.
  *
  * Los que dicen «Control» tendrían que pasar en las dos versiones. Contra
- * 7eb4836 (v7.10) pasan 6 de 35: tres de los cuatro controles, el de los
+ * 7eb4836 (v7.10) pasan 6 de 37: tres de los cinco controles, el de los
  * «atrás» muertos y el de conectar y desconectar a mano. El control que falla ahí, el de borrar, destapó otra falla:
- * el cartel de confirmación se abría detrás de la ficha y no se podía tocar.
+ * el cartel de confirmación se abría detrás de la ficha y no se podía tocar. El
+ * del ⚠️ falla porque esa versión no avisaba nada.
  *
  * Los diez últimos salieron de una revisión independiente del primer arreglo:
  * uno era nuevo y grave (al cambiar de planilla la app no se recargaba) y no se
@@ -313,6 +314,28 @@ const srv = http.createServer((q, r) => {
       return [[sinAviso, 'con la planilla leída no se muestra'], [/No se pudo leer.*hoy a las \d\d:\d\d/.test(r.t), 'decía: ' + r.t], [r.ancho, 'entra en 320 px'],
               [/No se pudo leer/.test(r.inicio), 'en el inicio lo dice el botón: ' + r.inicio],
               [await page.evaluate(() => { const e = document.getElementById('estadoLectura'); return !!e && e.hidden; }), 'al leer se va']];
+    }],
+    // Visto en un Android con VPN (28/12/2026): Chrome nunca se entera de que no hubo
+    // señal y no dispara `online`. El gasto subía por el reintento y el ⚠️ quedaba.
+    ['Cuando vuelve la señal sin que el navegador avise, el gasto sube y el ⚠️ se va', async () => {
+      const { page, s } = await abrir({ filas: [FILA] });
+      s.sinLectura = s.sinEnvio = true; await page.evaluate(() => fetchSync());
+      const boton = () => page.evaluate(() => document.getElementById('syncBtn').getAttribute('aria-label'));
+      const sinSenal = await boton();
+      await hastaConfirmar(page); await page.click('#saveBtn'); await hasta(() => s.posts.length > 0);
+      s.filas[API].push({ ...FILA, u: 'tx_b', a: 900 });   // lo cargó otra persona mientras tanto
+      s.sinLectura = s.sinEnvio = false;
+      await page.waitForFunction(() => !_loadQueue().length && !_lecturaFallo, null, { timeout: 6000 * LENTO }).catch(() => {});
+      return [[/No se pudo leer/.test(sinSenal), 'sin señal el botón decía: ' + sinSenal], [s.filas[API].length === 3, 'filas: ' + s.filas[API].length],
+              [/^Sincronizar/.test(await boton()), 'con señal el botón dice: ' + await boton()], [await montos(page) === '5000,900,1250' || await montos(page) === '5000,1250,900', 'en pantalla: ' + await montos(page)]];
+    }],
+    ['Control: si el gasto sube y la planilla sigue sin leerse, el ⚠️ queda', async () => {
+      const { page, s } = await abrir({ filas: [FILA] });
+      s.sinLectura = true; await page.evaluate(() => fetchSync());
+      await hastaConfirmar(page); await page.click('#saveBtn'); await hasta(() => s.filas[API].length === 2);
+      await espera(600);
+      const b = await page.evaluate(() => document.getElementById('syncBtn').getAttribute('aria-label'));
+      return [[s.filas[API].length === 2, 'no subió'], [/No se pudo leer/.test(b), 'el botón dice: ' + b]];
     }],
     ['Conectar pegando la URL y el token deja el dispositivo conectado; desconectar, en la demo', async () => {
       const { page } = await abrir({ api: false });

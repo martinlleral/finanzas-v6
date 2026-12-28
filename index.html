@@ -1356,7 +1356,7 @@
            de iOS cachean fuerte, así que un dispositivo puede quedar semanas en
            una versión vieja mientras otro ya tiene la nueva, y el síntoma es el
            mismo. Bumpearla en cada deploy que toque el motor de sync. */
-        const APP_VERSION = 'v7.12';
+        const APP_VERSION = 'v7.13';
 
         /* Identidad del ALMACENAMIENTO, no del teléfono.
          *
@@ -2975,6 +2975,7 @@
 
         async function _drainQueue() {
             if (_otraPlanilla()) { _recargar(); return; }
+            let subio = false;
             let q = _loadQueue();
             while (q.length > 0) {
                 const item = q[0];
@@ -3016,6 +3017,7 @@
                 if (r.status === 'ok' && _intentConfirmado(item, r.confirmados)) {
                     if (mine) { q.shift(); _saveQueue(q); }
                     _clearOptimistic(item.txs);
+                    subio = true;
                 } else if (r.status === 'ok') {
                     // Respondió ok pero NO figura nuestro uid entre lo escrito
                     // ni entre lo salteado. No sabemos qué pasó, así que el
@@ -3046,6 +3048,9 @@
                 }
             }
             updatePendingIndicator();
+            // Un envío que llegó es la prueba de que volvió la señal. Con una VPN
+            // el navegador no dispara `online`, y el ⚠️ quedaba hasta salir y volver.
+            if (subio && _lecturaFallo) fetchSync();
         }
 
         function _toastSync(msg) {
