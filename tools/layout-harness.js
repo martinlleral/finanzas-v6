@@ -104,6 +104,13 @@ const CERRAR_MODALES = () => {
   });
 };
 
+// Medir con la vista ya quieta: en una máquina lenta, 120 ms caían en medio de
+// la animación de entrada y daban por salido de la pantalla lo que venía llegando.
+const quieta = page => page.evaluate(async () => {
+  for (let i = 0; i < 2; i++) await new Promise(r => requestAnimationFrame(r));
+  await Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {})));
+});
+
 (async () => {
   const file = 'file://' + path.resolve(process.argv[2]);
   const etiqueta = process.argv[3] || 'sin-etiqueta';
@@ -145,7 +152,7 @@ const CERRAR_MODALES = () => {
       const existe = await page.evaluate(MOSTRAR_VISTA, vista);
       if (!existe) continue;
       await page.evaluate(STRESS);
-      await page.waitForTimeout(120);
+      await quieta(page);
       resultados.push({ viewport: vp, vista, A: await page.evaluate(SONDA_A) });
     }
 
@@ -154,7 +161,7 @@ const CERRAR_MODALES = () => {
       const ok = await page.evaluate(ABRIR_MODAL, modal);
       if (!ok) continue;
       await page.evaluate(STRESS);
-      await page.waitForTimeout(120);
+      await quieta(page);
       resultados.push({ viewport: vp, vista: 'modal:' + modal, A: await page.evaluate(SONDA_A) });
       await page.evaluate(CERRAR_MODALES);
     }

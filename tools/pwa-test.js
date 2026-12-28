@@ -59,7 +59,7 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
       if (sinSW) delete Navigator.prototype.serviceWorker;
       if (!localStorage.FINANZAS_API_URL) { localStorage.FINANZAS_API_URL = api; localStorage.FINANZAS_API_TOKEN = 'tok'; }
     }, [API, !!sinSW]);
-    const page = await ctx.newPage(); page.setDefaultTimeout(4000 * LENTO);
+    const page = await ctx.newPage(); page.setDefaultTimeout(4000);
     page.errores = []; page.on('pageerror', e => page.errores.push(e.message));
     const abrir = async (q = '') => { try { await page.goto(url + q, { timeout: 12000 }); return true; } catch (e) { return false; } };
     const lista = () => page.evaluate(async t => {   // instalado y con la copia guardada
@@ -84,7 +84,7 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
     }],
     ['Sin señal, abre de cero, carga un gasto y lo sube al volver la señal', async x => {
       await x.abrir(); await x.lista(); await espera(300);
-      x.s.apagado = true; await x.page.close(); x.page = await x.ctx.newPage(); x.page.setDefaultTimeout(4000 * LENTO);
+      x.s.apagado = true; await x.page.close(); x.page = await x.ctx.newPage(); x.page.setDefaultTimeout(4000);
       const abrio = await x.page.goto(x.url).then(() => true, () => false);
       if (!abrio) return [[false, 'no abrió']];
       await espera(300);
@@ -192,13 +192,13 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
     await new Promise(r => planilla.listen(0, r));
     const b = await pw[motor].launch();
     try {
-      const c = await b.newContext(), p = await c.newPage(); p.setDefaultTimeout(4000 * LENTO);
+      const c = await b.newContext(), p = await c.newPage(); p.setDefaultTimeout(4000);
       await p.addInitScript(u => { localStorage.FINANZAS_API_URL = u; localStorage.FINANZAS_API_TOKEN = 't'; }, `http://localhost:${planilla.address().port}/exec`);
       await p.goto(x.url); await p.evaluate(() => navigator.serviceWorker.ready.then(() => 1)); await espera(400); await p.goto(x.url); await espera(300);
       const activo = await p.evaluate(() => !!navigator.serviceWorker.controller);
       await cargar(p); await espera(900);
       const cola = await p.evaluate(() => _loadQueue().length);
-      x.s.apagado = true; await p.close(); const q = await c.newPage(); const abre = await q.goto(x.url).then(() => q.evaluate(() => APP_VERSION), () => 'no abrió');
+      x.s.apagado = true; await p.close(); const q = await c.newPage(); const abre = await q.goto(x.url).then(() => q.evaluate(() => APP_VERSION)).catch(e => 'no abrió: ' + e.message.split('\n')[0]);
       return [[activo, 'el service worker tiene que estar activo'], [filas.length === 1 && cola === 0, `filas ${filas.length}, cola ${cola}`], [/^v/.test(abre), 'sin señal: ' + abre]];
     } finally { await b.close(); planilla.close(); }
   }]);
@@ -209,7 +209,7 @@ const TIPOS = { '.js': 'text/javascript', '.html': 'text/html', '.webmanifest': 
     const b = await pw[motor].launch(), malas = [];
     try {
       for (const corte of ['se cuelga', 'cierra']) {
-        x.s.corte = null; const c = await b.newContext(), p = await c.newPage(); p.setDefaultTimeout(4000 * LENTO);
+        x.s.corte = null; const c = await b.newContext(), p = await c.newPage(); p.setDefaultTimeout(4000);
         const anda = async () => { for (const fin = Date.now() + 3000 * LENTO; Date.now() < fin; await espera(100))
           if (await Promise.race([p.evaluate(() => typeof pressNum === 'function').catch(() => false), espera(1500).then(() => false)])) return true;
           return false; };

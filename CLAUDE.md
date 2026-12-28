@@ -87,7 +87,7 @@ Es seguro para el uso diario: escribe solo en esa pestaña, tiene un assert de q
 
 ## Tests (requieren `npm i -g playwright && playwright install chromium webkit`)
 
-**`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. En GitHub corren de a una y con más espera (`A_LA_VEZ=1`, `LENTO=4`): con 4 núcleos, todas juntas dejan a WebKit sin dibujar y fallan pruebas sanas. **Una prueba espera un hecho, no un tiempo fijo**: las que contaban milisegundos fallaban al azar allá. De a una:
+**`tools/todos.sh`** corre todas en paralelo y sale con error si alguna falla. En GitHub corren de a una y con más espera (`A_LA_VEZ=1`, `LENTO=4`): con 4 núcleos, todas juntas dejan a WebKit sin dibujar y fallan pruebas sanas. **Una prueba espera un hecho antes que un tiempo fijo**: las que contaban milisegundos fallaban al azar allá. Para reproducir esa lentitud en una Mac: `LENTO=4 A_LA_VEZ=3 taskpolicy -c background tools/todos.sh`. De a una:
 
 ```bash
 node tools/sync-test.js index.html          # motor de sincronización — 15/15
@@ -117,7 +117,7 @@ node tools/pwa-test.js index.html           # abre sin señal, se instala y se a
 
 - **`avisos-test.js`** mira que los avisos del hogar hablen en impersonal («se gastó», «el patrimonio del hogar»). En un hogar de dos, «gastaste… Aflojá un toque» le llega a quien tenga el teléfono por un gasto que pudo hacer la otra persona. Dos mitades: todos los textos de `_computeInsightsInner` salvo los del negocio (que le hablan a quien lo lleva), y tres escenarios con fecha fija que disparan los avisos con verbo, con un chequeo de **qué** avisos aparecieron para que el léxico no pase solo. Contra `22baddd` pasa **0 de 4**; con los avisos apagados (un mutante), los tres escenarios fallan por cobertura.
 
-- **`confianza-test.js`** simula lo que pasa cuando algo sale mal: sin señal, sin un archivo, sin lugar, dos cosas a la vez, el botón atrás. Corre contra una planilla falsa que sobrevive a las recargas y maneja la app como una persona. `todos.sh` lo corre también en WebKit, el motor de iPhone. Contra `7eb4836` pasa **5 de 35**.
+- **`confianza-test.js`** simula lo que pasa cuando algo sale mal: sin señal, sin un archivo, sin lugar, dos cosas a la vez, el botón atrás. Corre contra una planilla falsa que sobrevive a las recargas y maneja la app como una persona. `todos.sh` lo corre también en WebKit, el motor de iPhone. Contra `7eb4836` pasa **6 de 35**.
 
 - **`demo-test.js`** cubre lo que pasa sin la dirección de la planilla: la demo se anuncia al abrir, un teléfono que estuvo conectado dice que perdió la conexión (`SE_DESCONECTO`), ⚙️ pregunta antes de desconectar, lo cargado en la demo se ofrece subir al reconectar (`_ofrecerHuerfanos`; antes se veía como cargado y no subía nunca) y la demo no nombra al negocio real. Contra `07731e8` pasa **2 de 14** (los dos controles). Los demás tests que abren la demo marcan `FINANZAS_DEMO_VISTA` para saltear el aviso.
 

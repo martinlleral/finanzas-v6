@@ -6,7 +6,7 @@
  * que no carga, dos cosas a la vez). Cada caso reproduce una.
  *
  * Los que dicen «Control» tendrían que pasar en las dos versiones. Contra
- * 7eb4836 (v7.10) pasan 5 de 35: tres de los cuatro controles, el de los
+ * 7eb4836 (v7.10) pasan 6 de 35: tres de los cuatro controles, el de los
  * «atrás» muertos y el de conectar y desconectar a mano. El control que falla ahí, el de borrar, destapó otra falla:
  * el cartel de confirmación se abría detrás de la ficha y no se podía tocar.
  *
@@ -21,13 +21,12 @@ const pw = require('./_playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
 const ARCHIVO = path.resolve(process.argv[2] || 'index.html');
 const API = 'https://script.google.com/macros/s/PROPIA/exec', OTRA = 'https://script.google.com/macros/s/OTRA/exec';
-const espera = ms => new Promise(r => setTimeout(r, ms));
+const LENTO = +process.env.LENTO || 1;   // ver _playwright.js
+const espera = ms => new Promise(r => setTimeout(r, ms * Math.min(LENTO, 2)));
 // Espera un hecho en vez de un tiempo; si no pasa, lo dice la comprobación que sigue.
 const hasta = async (cosa, ms = 3000) => { for (const fin = Date.now() + ms * LENTO; !cosa() && Date.now() < fin;) await espera(50); };
 // Una app colgada es una falla, no una espera infinita.
-// Las máquinas de GitHub dibujan más lento (WebKit, sin placa de video): se espera más, se exige lo mismo.
-const LENTO = +process.env.LENTO || 1;
-const conTope = p => Promise.race([p, espera(25000 * LENTO).then(() => { throw new Error(`no terminó en ${25 * LENTO} s`); })]);
+const conTope = p => Promise.race([p, espera(25000 * Math.max(1, LENTO / 2)).then(() => { throw new Error(`no terminó en ${25 * LENTO} s`); })]);
 const FILA = { d: '2026-12-20', t: 'Egreso', c: 'Salud', s: 'Farmacia', a: 5000, desc: 'prueba', p: '', u: 'tx_a' };
 const PENDIENTE = { _uid: 'tx_v', d: '2026-12-20', t: 'Egreso', c: 'Salud', s: 'Farmacia', a: 100, desc: 'de la propia', p: '' };
 
@@ -89,7 +88,7 @@ const srv = http.createServer((q, r) => {
       if (api) { localStorage.FINANZAS_API_URL = api; localStorage.FINANZAS_API_TOKEN = 'tok-propio'; }
       Object.entries(g).forEach(([k, v]) => { localStorage[k] = typeof v === 'string' ? v : JSON.stringify(v); });
     }, [ls, api ? API : null]);
-    const page = await ctx.newPage(); page.setDefaultTimeout(3000 * LENTO);
+    const page = await ctx.newPage(); page.setDefaultTimeout(3000);
     page.errores = []; page.on('pageerror', e => page.errores.push(e.message));
     if (desdeAfuera) await page.goto('about:blank');
     await page.goto(BASE + ruta); await espera(500);
@@ -222,8 +221,9 @@ const srv = http.createServer((q, r) => {
       const { page, s } = await abrir(); s.sinEnvio = true;
       await page.evaluate(q => localStorage.setItem('FINANZAS_PENDING', q), JSON.stringify([{ id: 1, txs: [PENDIENTE], attempts: 0 }]));
       await page.goto(BASE + '?api=' + encodeURIComponent(OTRA) + '&token=tok-otra'); await espera(500);
-      if (await dialogo(page)) { await tocar(page, 'Cambiar de planilla'); s.sinEnvio = false; await tocar(page, 'llevarlos'); }
-      await hasta(() => s.filas[OTRA].some(f => f.u === 'tx_v'));
+      if (await dialogo(page)) { await tocar(page, 'Cambiar de planilla'); await tocar(page, 'llevarlos'); }
+      s.sinEnvio = false;   // recién ahora: antes, un reintento lo sube a la propia, y está bien
+      await hasta(() => s.filas[OTRA].some(f => f.u === 'tx_v'), 8000);
       return [[s.filas[OTRA].some(f => f.u === 'tx_v'), 'tiene que subir a la dirección nueva']];
     }],
     ['Control: un dispositivo sin planilla se conecta con el link, sin preguntas', async () => {
@@ -302,7 +302,10 @@ const srv = http.createServer((q, r) => {
     }],
     ['Si no se puede leer la planilla lo dice, con la fecha del dato, y se va al leer', async () => {
       const { page, s } = await abrir({ filas: [FILA], ancho: 320 });
+      const antes = await page.evaluate(() => Number(localStorage.FINANZAS_LEIDA_A));
       const sinAviso = await page.evaluate(() => { openHistory(); const e = document.getElementById('estadoLectura'); return !e || e.offsetParent === null; });
+      // Abrir el historial también lee: que termine, o borra el aviso con razón.
+      await page.waitForFunction(t => Number(localStorage.FINANZAS_LEIDA_A) > t, antes, { timeout: 1500 * LENTO }).catch(() => {});
       s.sinLectura = true; await page.evaluate(() => fetchSync()); await espera(200);
       const r = await page.evaluate(() => { const e = document.getElementById('estadoLectura'), v = document.getElementById('historyView');
         return { t: e && e.offsetParent ? e.innerText : '', ancho: v.scrollWidth <= v.clientWidth, inicio: document.getElementById('syncBtn').getAttribute('aria-label') }; });

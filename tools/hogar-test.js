@@ -644,7 +644,7 @@ const CASOS = [
               const f = window.__filas.find(r => r.u && r.u === b.uid);
               if (f) Object.assign(f, b.changes);
             }
-            return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, written: 1, writtenUids: [b.uid], skipped: [] }) };
+            return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, written: (b.txs || [b]).length, writtenUids: (b.txs || [b]).map(x => x.uid), skipped: [] }) };
           }
           if (lecturaFalla) throw new TypeError('Failed to fetch');
           while (!window.__dejarSincronizar) await new Promise(r => setTimeout(r, 50));
@@ -663,6 +663,7 @@ const CASOS = [
     await page.waitForTimeout(600);
     if (caso.qrDesde) {   // desde la v7.11 el link de otra planilla pregunta antes de cambiar
       await page.locator('#uiDialogActions button', { hasText: 'Cambiar de planilla' }).click({ timeout: 1500 * (+process.env.LENTO || 1) }).catch(() => {});
+      await page.waitForFunction(q => API_URL === q, API, { timeout: 1500 * (+process.env.LENTO || 1) }).catch(() => {});
       await page.waitForTimeout(700);
     }
     let fallas = [];
